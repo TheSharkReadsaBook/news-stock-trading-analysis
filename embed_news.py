@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+import numpy as np
 import pandas as pd
 import requests
 from bs4 import BeautifulSoup
@@ -41,7 +42,11 @@ from bs4 import BeautifulSoup
 import news_body_stats as nbs   # allowed, wait_sec, check_terms, ask_user, load_decisions, save_decision, UA
 
 # ---------------------------------------------------------------- 설정
-TITLE_MUST = ["삼성전자", "삼전", "하이닉스", "하닉", "삼전닉스"]
+# 제목에서 회사를 알아보는 패턴 (별명 포함: 21만전자, 삼전닉스, 하닉, SK닉스, 20만닉스 …)
+SAMSUNG_RE = r"삼성전자|삼전|\d+\s*만\s*전자|Samsung\s*Elec"
+HYNIX_RE = r"하이닉스|하닉|(?<!피)닉스|hynix|Hynix|HYNIX"
+TITLE_RE = f"(?:{SAMSUNG_RE})|(?:{HYNIX_RE})"
+TITLE_MUST = TITLE_RE   # (예전 이름 호환)
 MAX_SENT = 40            # 기사당 최대 문장 수 (너무 긴 기사는 앞 40문장)
 MIN_SENT_LEN = 10        # 이보다 짧은 문장은 버림
 MAX_TOKENS = 256         # 문장 1개 최대 토큰
@@ -50,6 +55,13 @@ OUT = Path("output")
 SCORES = OUT / "news_scores.csv"
 LOG = OUT / "news_log.csv"          # 건너뛴 기사 기록 (URL, 상태)
 EMB = OUT / "news_kfdeberta.csv"
+
+# 약관 자동판정 처리 (묻지 않음)
+#   '금지'     -> 항상 제외
+#   '확인불가' -> USE_UNVERIFIED = True 면 사용, False 면 아래 규칙
+#   '허용'     -> AUTO_ACCEPT_ALLOWED = True 면 바로 사용, False 면 y/n 물어봄
+USE_UNVERIFIED = True
+AUTO_ACCEPT_ALLOWED = True
 
 M_FINBERT = "snunlp/KR-FinBert-SC"
 M_KOTE = "searle-j/kote_for_easygoing_people"
@@ -182,16 +194,65 @@ class Models:
 
 
 # ---------------------------------------------------------------- 저장 (한 건씩 바로 추가 -> 중간에 꺼져도 안전)
+def repair_csv(path):
+    """중간에 칸(title_gdelt)이 새로 생겨 줄마다 칸 수가 달라진 CSV를 고친다. 원본은 .bak 으로 남김."""
+    import csv
+    if not path.exists():
+        return
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        return
+    head = rows[0]
+    if all(len(r) == len(head) for r in rows[1:]):
+        return
+    new_head = head
+    if "title_gdelt" not in head and any(len(r) == len(head) + 1 for r in rows[1:]):
+        new_head = head[:6] + ["title_gdelt"] + head[6:]       # 새 줄들은 6번째(상태) 다음에 title_gdelt 가 있음
+    fixed, bad = [new_head], 0
+    for r in rows[1:]:
+        if len(r) == len(new_head):
+            fixed.append(r)
+        elif new_head is not head and len(r) == len(head):
+            fixed.append(r[:6] + [""] + r[6:])
+        elif len(r) < len(new_head):
+            fixed.append(r + [""] * (len(new_head) - len(r)))
+        else:
+            bad += 1
+    path.replace(path.with_suffix(path.suffix + ".bak"))
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(fixed)
+    print(f"[고침] {path.name}: 칸 수가 다른 줄을 맞췄습니다 (원본: {path.name}.bak){f', 못 고친 줄 {bad}개 제외' if bad else ''}")
+
+
 def append_row(path, row):
+    """한 줄 추가. 새 칸이 생기면 파일 전체 칸을 맞춰서 다시 쓴다 (칸 수 어긋남 방지)."""
+    import csv
     path.parent.mkdir(exist_ok=True)
-    pd.DataFrame([row]).to_csv(path, mode="a", header=not path.exists(), index=False, encoding="utf-8-sig")
+    if not path.exists():
+        pd.DataFrame([row]).to_csv(path, index=False, encoding="utf-8-sig")
+        return
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        head = next(csv.reader(f), [])
+    if set(row) - set(head):
+        old = pd.read_csv(path, dtype=str, keep_default_na=False)
+        cols = head + [c for c in row if c not in head]
+        pd.concat([old, pd.DataFrame([row]).astype(str)], ignore_index=True).reindex(columns=cols).to_csv(
+            path, index=False, encoding="utf-8-sig")
+    else:
+        pd.DataFrame([row]).reindex(columns=head).to_csv(path, mode="a", header=False, index=False, encoding="utf-8-sig")
 
 
 def done_urls():
-    done = set()
     for p in (SCORES, LOG):
-        if p.exists():
-            done |= set(pd.read_csv(p, usecols=["url"])["url"])
+        repair_csv(p)
+    """이미 처리한 URL. 단, 예전에 '제목에 회사 없음'으로 건너뛴 기사는 패턴이 바뀌었으니 다시 시도한다."""
+    done = set()
+    if SCORES.exists():
+        done |= set(pd.read_csv(SCORES, usecols=["url"])["url"])
+    if LOG.exists():
+        lg = pd.read_csv(LOG, usecols=["url", "상태"])
+        done |= set(lg.loc[lg["상태"] != "제목에 회사 없음", "url"])
     return done
 
 
@@ -216,13 +277,58 @@ def read_input(path):
         with open(p, encoding="utf-8-sig") as f:
             first = f.read(1024).lstrip()[:1]
         if first == "[":
-            df = pd.read_json(p, dtype=keep_str, encoding="utf-8-sig")              # 전체가 [ ... ] 배열
+            df = pd.read_json(p, dtype=keep_str, encoding="utf-8-sig", convert_dates=False, keep_default_dates=False)              # 전체가 [ ... ] 배열
         else:
-            df = pd.read_json(p, lines=True, dtype=keep_str, encoding="utf-8-sig")  # 한 줄에 하나씩 (JSONL)
+            df = pd.read_json(p, lines=True, dtype=keep_str, encoding="utf-8-sig", convert_dates=False, keep_default_dates=False)  # 한 줄에 하나씩 (JSONL)
     else:
         df = pd.read_csv(p, dtype=keep_str)
     print(f"입력 {p.name}: {len(df):,}행, 칸 {list(df.columns)}")
     return df
+
+
+# ---------------------------------------------------------------- 하루치 상한 / 장 전만
+def approx_window(ts):
+    """한국시간 -> (거래일, 'pre'|'intra'). 주말만 건너뛰는 근사 (공휴일은 build_panel.py 가 정확히 다시 배정)."""
+    t = ts
+    hm = t.hour * 100 + t.minute
+    if t.weekday() < 5 and 900 < hm <= 1530:
+        return t.date(), "intra"
+    d = t.normalize()
+    if t.weekday() < 5 and hm <= 900:
+        return d.date(), "pre"
+    d = d + pd.Timedelta(days=1)                       # 15:30 이후 또는 주말 -> 다음 평일 장 전
+    while d.weekday() >= 5:
+        d = d + pd.Timedelta(days=1)
+    return d.date(), "pre"
+
+
+def select_per_day(src, cols, cap, pre_only):
+    import hashlib
+    tcol, dcol = cols.get("title"), cols.get("date")
+    if not tcol or not dcol:
+        print("[주의] --cap/--pre-only 는 입력 파일에 title, DATE 열이 있어야 합니다. 건너뜀.")
+        return src
+    s = src.copy()
+    s["_title"] = s[tcol].fillna("").astype(str).map(html.unescape)
+    ts = pd.to_datetime(s[dcol].astype(str).str.replace(r"\D", "", regex=True).str[:14],
+                        format="%Y%m%d%H%M%S", errors="coerce", utc=True).dt.tz_convert("Asia/Seoul")
+    s = s[ts.notna()]
+    ts = ts[ts.notna()]
+    w = [approx_window(t) for t in ts]
+    s["_day"], s["_win"] = [x[0] for x in w], [x[1] for x in w]
+    s["_comp"] = np.where(s["_title"].str.contains(SAMSUNG_RE, regex=True), "삼성전자",
+                          np.where(s["_title"].str.contains(HYNIX_RE, regex=True), "SK하이닉스", "기타"))
+    n0 = len(s)
+    if pre_only:
+        s = s[s["_win"] == "pre"]
+    if cap > 0:
+        # url 로 정해지는 고정 순서 -> 다시 실행해도 같은 기사가 뽑혀서 이어하기가 꼬이지 않음
+        s["_key"] = s["url"].map(lambda u: hashlib.md5(str(u).encode()).hexdigest())
+        s = s.sort_values("_key").groupby(["_comp", "_day", "_win"], group_keys=False).head(cap)
+    groups = s.groupby(["_comp", "_day", "_win"]).ngroups
+    print(f"하루치 선택{' (장 전만)' if pre_only else ''}{f', 회사x날짜x시간대마다 최대 {cap}건' if cap else ''}: "
+          f"{n0:,} -> {len(s):,}개  ({groups}개 묶음, {s['_day'].min()} ~ {s['_day'].max()})")
+    return s.drop(columns=[c for c in s.columns if c.startswith("_")])
 
 
 # ---------------------------------------------------------------- 실행
@@ -230,6 +336,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", default="gkg_result.csv")
     ap.add_argument("--n", type=int, default=10, help="성공(점수 계산)한 기사 수가 이만큼 되면 멈춤")
+    ap.add_argument("--days", type=int, default=0,
+                    help="최근 며칠 치 기사만 (GDELT 발견 시각 기준, 한국 시간). 0 = 전체")
+    ap.add_argument("--cap", type=int, default=0,
+                    help="회사 x 거래일 x 시간대(장전/장중)마다 최대 몇 건만 수집. 0 = 제한 없음")
+    ap.add_argument("--pre-only", action="store_true", help="장 전 기사(전날 15:30 ~ 당일 09:00)만 수집")
     args = ap.parse_args()
 
     src = read_input(args.input)
@@ -239,6 +350,21 @@ def main():
     src = src.rename(columns={cols["url"]: "url"}).drop_duplicates("url")
     date_col = cols.get("date") or cols.get("seendate")
     src["domain"] = src["url"].map(lambda u: urlparse(str(u)).netloc.removeprefix("www."))
+    if args.days > 0:
+        dcol = cols.get("date")
+        if not dcol:
+            sys.exit("--days 를 쓰려면 입력 파일에 DATE 열이 있어야 합니다.")
+        seen = pd.to_datetime(src[dcol].astype(str).str.replace(r"\D", "", regex=True).str[:14],
+                              format="%Y%m%d%H%M%S", errors="coerce", utc=True)
+        seen = seen.dt.tz_convert("Asia/Seoul")
+        since = seen.max() - pd.Timedelta(days=args.days)
+        n0 = len(src)
+        src = src[seen >= since]
+        print(f"최근 {args.days}일만: {since:%Y-%m-%d %H:%M} 이후  ({n0:,} -> {len(src):,}개)")
+
+    if args.cap > 0 or args.pre_only:
+        src = select_per_day(src, cols, args.cap, args.pre_only)
+
     skip = done_urls()
     src = src[~src["url"].isin(skip)]
 
@@ -249,7 +375,7 @@ def main():
         # 입력 CSV에 제목이 있으면: 제목에 회사 이름이 있는 것만
         # (BigQuery PAGE_TITLE은 '&#xC0BC;&#xC131;…' 처럼 인코딩돼 있어 한글로 풀어준다)
         src[title_col] = src[title_col].fillna("").astype(str).map(html.unescape)
-        src = src[src[title_col].str.contains("|".join(TITLE_MUST))]
+        src = src[src[title_col].str.contains(TITLE_RE, regex=True)]
         print(f"접속 전 제목 필터: {n0:,} -> {len(src):,}개")
     elif "v2organizations" in cols:
         # 제목이 없으면(GKG): 기관 목록에 하이닉스가 있거나, Samsung이 2번 이상 + 야구 관련 기관 없음
@@ -278,7 +404,19 @@ def main():
         if dom not in decided:
             step("    약관 확인 중 (첫 화면 -> 약관 페이지 찾기, 최대 1분 걸릴 수 있음)")
             auto, turl, why = nbs.check_terms(dom)
-            decided[dom] = nbs.ask_user(dom, auto, turl, why)
+            if auto == "금지":
+                # 금지 -> 묻지 않고 자동으로 제외
+                decided[dom] = "n"
+                step(f"    자동 제외: 약관 판정 '금지' ({why[:60]})")
+            elif auto == "확인불가" and USE_UNVERIFIED:
+                # 약관을 못 찾았거나 못 읽음 -> 사용 (robots.txt 는 그대로 지킴)
+                decided[dom] = "y"
+                step(f"    자동 사용: 약관 판정 '확인불가' ({why[:60]})")
+            elif AUTO_ACCEPT_ALLOWED:
+                decided[dom] = "y"
+                step(f"    자동 사용: 약관 판정 '{auto}'")
+            else:
+                decided[dom] = nbs.ask_user(dom, auto, turl, why)
             nbs.save_decision(dom, auto, turl, why, decided[dom])
             nap(nbs.SLEEP_SEC)
         if decided[dom] != "y":
@@ -306,7 +444,10 @@ def main():
         step(f"    제목: {title[:50]}  (본문 {len(body):,}자)")
         nap(nbs.wait_sec(url))
         row["title"] = title
-        if not any(w in title for w in TITLE_MUST):
+        gdelt_title = html.unescape(str(getattr(a, title_col))) if title_col else ""
+        row["title_gdelt"] = gdelt_title
+        # 페이지 제목이나 GDELT 제목 중 하나라도 회사가 보이면 사용
+        if not (re.search(TITLE_RE, title) or re.search(TITLE_RE, gdelt_title)):
             row["상태"] = "제목에 회사 없음"
             append_row(LOG, row)
             print(f"[{i}] 건너뜀(제목에 회사 없음): {title[:40]}")
