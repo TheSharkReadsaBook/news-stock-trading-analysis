@@ -16,14 +16,14 @@ embed_news.py
   처음 실행 때 모델 3개(합계 약 1~2GB)를 자동으로 내려받는다.
 
 실행
-  python embed_news.py                         <- gkg_result.csv 에서 성공 10건까지 (테스트)
-  python embed_news.py --n 200                 <- 200건
-  python embed_news.py --input gdelt_list.csv  <- 다른 URL 목록 (url 열만 있으면 됨)
+  python src/embed_news.py                         <- data/raw 의 최신 bq-results-*.json 에서 성공 10건까지 (테스트)
+  python src/embed_news.py --n 200                 <- 200건
+  python src/embed_news.py --input gdelt_list.csv  <- 다른 URL 목록 (url 열만 있으면 됨)
 
 결과 (이어서 실행하면 이미 한 URL은 건너뜀)
-  output/news_scores.csv     : URL, 날짜, 언론사, 제목, 상태, FinBert 확률, KOTE 감정 44개
-  output/news_kfdeberta.csv  : URL + KF-DeBERTa 768차원
-  output/news_log.csv        : 건너뛴 기사와 이유 (robots 거부, 제목에 회사 없음, 본문 못 찾음 등)
+  data/processed/news_scores.csv     : URL, 날짜, 언론사, 제목, 상태, FinBert 확률, KOTE 감정 44개
+  data/processed/news_kfdeberta.csv  : URL + KF-DeBERTa 768차원
+  data/processed/news_log.csv        : 건너뛴 기사와 이유 (robots 거부, 제목에 회사 없음, 본문 못 찾음 등)
 """
 
 import argparse
@@ -51,10 +51,10 @@ MAX_SENT = 40            # 기사당 최대 문장 수 (너무 긴 기사는 앞
 MIN_SENT_LEN = 10        # 이보다 짧은 문장은 버림
 MAX_TOKENS = 256         # 문장 1개 최대 토큰
 BATCH = 16
-OUT = Path("output")
-SCORES = OUT / "news_scores.csv"
-LOG = OUT / "news_log.csv"          # 건너뛴 기사 기록 (URL, 상태)
-EMB = OUT / "news_kfdeberta.csv"
+from paths import RAW, PROC
+SCORES = PROC / "news_scores.csv"
+LOG = PROC / "news_log.csv"          # 건너뛴 기사 기록 (URL, 상태)
+EMB = PROC / "news_kfdeberta.csv"
 
 # 약관 자동판정 처리 (묻지 않음)
 #   '금지'     -> 항상 제외
@@ -270,8 +270,10 @@ def nap(sec):
 def read_input(path):
     """BigQuery에서 받은 CSV나 JSON(한 줄에 하나씩 또는 배열) 모두 읽는다. 날짜·시각은 글자로 유지."""
     p = Path(path)
+    if not p.exists() and (RAW / p.name).exists():
+        p = RAW / p.name                                   # 이름만 주면 data/raw 에서 찾음
     if not p.exists():
-        sys.exit(f"[오류] 파일 없음: {path}")
+        sys.exit(f"[오류] 파일 없음: {path}  (data/raw 에 넣고 파일 이름만 줘도 됩니다)")
     keep_str = {"DATE": str, "pubts": str, "date": str}
     if p.suffix.lower() in (".json", ".jsonl", ".ndjson"):
         with open(p, encoding="utf-8-sig") as f:
@@ -334,7 +336,8 @@ def select_per_day(src, cols, cap, pre_only):
 # ---------------------------------------------------------------- 실행
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--input", default="gkg_result.csv")
+    ap.add_argument("--input", default=None,
+                    help="기사 목록 파일. 안 주면 data/raw 의 가장 최근 bq-results-*.json/csv")
     ap.add_argument("--n", type=int, default=10, help="성공(점수 계산)한 기사 수가 이만큼 되면 멈춤")
     ap.add_argument("--days", type=int, default=0,
                     help="최근 며칠 치 기사만 (GDELT 발견 시각 기준, 한국 시간). 0 = 전체")
@@ -342,6 +345,12 @@ def main():
                     help="회사 x 거래일 x 시간대(장전/장중)마다 최대 몇 건만 수집. 0 = 제한 없음")
     ap.add_argument("--pre-only", action="store_true", help="장 전 기사(전날 15:30 ~ 당일 09:00)만 수집")
     args = ap.parse_args()
+    if args.input is None:
+        cands = sorted(list(RAW.glob("bq-results-*.json")) + list(RAW.glob("bq-results-*.csv")),
+                       key=lambda f: f.stat().st_mtime)
+        if not cands:
+            sys.exit("[오류] data/raw 에 bq-results-*.json 이 없습니다. 넣거나 --input 으로 지정하세요.")
+        args.input = str(cands[-1])
 
     src = read_input(args.input)
     cols = {c.lower(): c for c in src.columns}

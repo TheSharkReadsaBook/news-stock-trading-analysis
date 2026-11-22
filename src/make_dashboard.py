@@ -1,6 +1,6 @@
 """
 make_dashboard.py
-output 폴더의 분석 결과로 웹 대시보드(HTML 파일 1개)를 만든다. 인터넷 없이 브라우저로 열린다.
+data/processed, results 폴더의 분석 결과로 웹 대시보드(HTML 파일 1개)를 만든다. 인터넷 없이 브라우저로 열린다.
 
   화면
     1) 요약 숫자: 기간, 거래일, 기사 수, 개인이 산 날 비율, 장 전 뉴스 예측력(AUC)
@@ -10,14 +10,14 @@ output 폴더의 분석 결과로 웹 대시보드(HTML 파일 1개)를 만든�
     5) 날짜를 누르면 그날 배정된 기사 목록 (제목, 시간대, 감성, 대표 감정)
 
 준비 (있는 것만 씀. panel.csv 는 꼭 필요)
-  output/panel.csv          <- build_panel.py
-  output/news_assigned.csv  <- build_panel.py
-  output/news_scores.csv    <- embed_news.py
-  output/model_coef.csv, output/model_compare.csv  <- model_ab.py
+  data/processed/panel.csv          <- build_panel.py
+  data/processed/news_assigned.csv  <- build_panel.py
+  data/processed/news_scores.csv    <- embed_news.py
+  results/model_coef.csv, results/model_compare.csv  <- model_ab.py
 
 실행
-  python make_dashboard.py            -> output/dashboard.html  (더블클릭으로 열기)
-  python make_dashboard.py --watch    -> 5분마다 다시 만듦 (수집 중에 켜두기). 브라우저도 5분마다 새로고침
+  python src/make_dashboard.py            -> results/dashboard.html  (더블클릭으로 열기)
+  python src/make_dashboard.py --watch    -> 5분마다 다시 만듦 (수집 중에 켜두기). 브라우저도 5분마다 새로고침
 """
 
 import json
@@ -28,20 +28,20 @@ from pathlib import Path
 
 import pandas as pd
 
-OUT = Path("output")
-HTML = OUT / "dashboard.html"
+from paths import PROC, RES
+HTML = RES / "dashboard.html"
 WATCH_SEC = 300
 
 
 def read(name, **kw):
-    p = OUT / name
+    p = PROC / name if (PROC / name).exists() else RES / name     # 가공본은 data/processed, 모델 결과는 results
     return pd.read_csv(p, **kw) if p.exists() else None
 
 
 def build():
     panel = read("panel.csv")
     if panel is None:
-        sys.exit("output/panel.csv 가 없습니다. 먼저 python build_panel.py")
+        sys.exit("data/processed/panel.csv 가 없습니다. 먼저 python src/build_panel.py")
     panel = panel.sort_values(["company", "trade_date"])
     kote_cols = [c for c in panel.columns if c.startswith("pre_kote_")]
 

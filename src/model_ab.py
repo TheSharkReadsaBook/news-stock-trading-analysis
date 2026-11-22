@@ -16,14 +16,14 @@ model_ab.py
 
 준비
   pip install pandas numpy scipy scikit-learn
-  output/panel.csv  (build_panel.py 결과)
+  data/processed/panel.csv  (build_panel.py 결과)
 
 실행
-  python model_ab.py
+  python src/model_ab.py
 
 결과
-  output/model_coef.csv     : 모델별 계수, 표준오차, p값, 확률 변화(%p)
-  output/model_compare.csv  : 모델별 테스트 AUC·정확도·Brier, 우도비 검정
+  results/model_coef.csv     : 모델별 계수, 표준오차, p값, 확률 변화(%p)
+  results/model_compare.csv  : 모델별 테스트 AUC·정확도·Brier, 우도비 검정
 """
 
 import sys
@@ -36,7 +36,8 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, brier_score_loss, roc_auc_score
 
-OUT = Path("output")
+from paths import PROC, RES
+OUT = RES
 TRAIN_SHARE = 0.75
 N_BOOT = 1000
 SEED = 42
@@ -64,7 +65,7 @@ def logit_fit(X, y, groups, names):
         if np.abs(step).max() < 1e-8:
             break
     p = 1 / (1 + np.exp(-X @ b))
-    Hinv = np.linalg.inv(X.T @ (X * (p * (1 - p))[:, None]))
+    Hinv = np.linalg.pinv(X.T @ (X * (p * (1 - p))[:, None]))   # 변수끼리 완전히 겹쳐도 멈추지 않게
     score = X * (y - p)[:, None]                           # 같은 날짜(두 회사)의 오차가 엮인 것을 반영
     meat = sum(np.outer(s, s) for s in pd.DataFrame(score).groupby(groups.values).sum().values)
     G = len(np.unique(groups))
@@ -83,20 +84,27 @@ def stars(p):
 
 # ---------------------------------------------------------------- 실행
 def main():
-    f = OUT / "panel.csv"
+    f = PROC / "panel.csv"
     if not f.exists():
-        sys.exit("output/panel.csv 가 없습니다. 먼저 python build_panel.py")
+        sys.exit("data/processed/panel.csv 가 없습니다. 먼저 python src/build_panel.py")
     df = pd.read_csv(f).sort_values(["trade_date", "company"]).reset_index(drop=True)
     pre, intra = news_cols(df, "pre"), news_cols(df, "intra")
-    feats = {"M0 통제만": CONTROLS,
-             "A 장전뉴스": CONTROLS + pre,
-             "B 장전+장중": CONTROLS + pre + intra}
+    # 값이 하나뿐인 변수(예: 매일 기사가 있어 has_news 가 전부 1)는 상수항과 겹쳐 계산이 안 되므로 뺀다
+    const = [c for c in CONTROLS + pre + intra if c in df.columns and df[c].nunique(dropna=False) <= 1]
+    if const:
+        print(f"[알림] 값이 하나뿐이라 뺀 변수: {const}")
+    pre = [c for c in pre if c not in const]
+    intra = [c for c in intra if c not in const]
+    controls = [c for c in CONTROLS if c not in const]
+    feats = {"M0 통제만": controls,
+             "A 장전뉴스": controls + pre,
+             "B 장전+장중": controls + pre + intra}
     print(f"행 {len(df)} | 개인이 산 날 {df['buy'].mean():.1%} | 장 전 뉴스 변수 {pre} | 장중 뉴스 변수 {intra}")
     n_vars = len(feats["B 장전+장중"])
     if len(df) < max(60, 3 * n_vars) or df["trade_date"].nunique() < 30:
         sys.exit(f"\n[멈춤] 분석할 행이 {len(df)}개(거래일 {df['trade_date'].nunique()}일)뿐입니다. 변수 {n_vars}개짜리 모델을 돌리기에 너무 적습니다.\n"
                  f"  최소 거래일 30일 이상, 행 {max(60, 3 * n_vars)}개 이상이 필요합니다. 기사를 더 긴 기간 수집한 뒤 다시 실행하세요.\n"
-                 "  (대시보드는 모델 없이도 만들 수 있습니다: python make_dashboard.py)")
+                 "  (대시보드는 모델 없이도 만들 수 있습니다: python src/make_dashboard.py)")
 
     # 뉴스 변수는 표준화 -> 계수가 '1표준편차당'
     std_cols = [c for c in pre + intra if not c.endswith("has_news")]

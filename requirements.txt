@@ -1,0 +1,10 @@
+requests
+pandas
+numpy
+scipy
+scikit-learn
+beautifulsoup4
+torch
+transformers
+sentencepiece
+pykrx

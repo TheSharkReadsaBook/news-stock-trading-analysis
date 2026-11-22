@@ -8,17 +8,17 @@ build_panel.py
   y                   : 당일 개인순매수 > 0 이면 1 (샀다), 아니면 0 (팔았다)
   통제변수            : 전일 수익률, 전일 코스피 수익률, 전일 개인 매수 여부, 전일 net_ratio, 회사, 요일
 
-준비 (모두 output 폴더에)
+준비 (모두 data/processed 폴더에)
   news_scores.csv   <- embed_news.py
   y_individual.csv  <- fetch_individual.py
   prices.csv        <- fetch_prices.py
 
 실행
-  python build_panel.py
+  python src/build_panel.py
 
 결과
-  output/panel.csv          : 분석용 표 (회사 x 거래일)
-  output/news_assigned.csv  : 기사마다 어느 거래일·어느 시간대(장전/장중/장중-시황제외)에 배정됐는지 (확인용)
+  data/processed/panel.csv          : 분석용 표 (회사 x 거래일)
+  data/processed/news_assigned.csv  : 기사마다 어느 거래일·어느 시간대(장전/장중/장중-시황제외)에 배정됐는지 (확인용)
 """
 
 import re
@@ -28,7 +28,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-OUT = Path("output")
+from paths import PROC
+OUT = PROC
 OPEN, CLOSE = "09:00", "15:30"
 
 # 사용할 KOTE 감정 (미정 -> 일단 투자 심리와 가까운 4개. 바꾸려면 여기만 수정)
@@ -148,7 +149,7 @@ def companies(title, title2=""):
 def main():
     for f in ["news_scores.csv", "y_individual.csv", "prices.csv"]:
         if not (OUT / f).exists():
-            sys.exit(f"[오류] output/{f} 가 없습니다. 파일 맨 위 '준비' 참고.")
+            sys.exit(f"[오류] data/processed/{f} 가 없습니다. 파일 맨 위 '준비' 참고.")
     repair_csv(OUT / "news_scores.csv")        # 칸 수가 어긋난 줄이 있으면 먼저 고침
     news = pd.read_csv(OUT / "news_scores.csv", dtype={"date_raw": str, "pub_time": str})
     news = news[news.get("상태", "성공") == "성공"].copy()
@@ -233,7 +234,7 @@ def main():
     print(f"  개인이 산 날 비율: {panel['buy'].mean():.1%}   장 전 뉴스 있는 날: {panel['pre_has_news'].mean():.1%}")
     if panel["pre_has_news"].mean() < 0.3:
         print("  [주의] 장 전 뉴스가 있는 날이 30% 미만입니다. 대부분의 날이 '뉴스 없음'이라 모델 결과에 의미가 약합니다.\n"
-              "         기사를 더 수집하거나, 'python build_panel.py --news-period' 로 기사가 있는 기간만 분석하세요.")
+              "         기사를 더 수집하거나, 'python src/build_panel.py --news-period' 로 기사가 있는 기간만 분석하세요.")
     panel.to_csv(OUT / "panel.csv", index=False, encoding="utf-8-sig")
     print(f"저장: {OUT / 'panel.csv'}, {OUT / 'news_assigned.csv'}")
 

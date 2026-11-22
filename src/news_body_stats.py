@@ -6,7 +6,7 @@ news_body_stats.py
   1) GDELT에 딱 1번 요청해서 삼성전자/SK하이닉스 기사 목록을 받는다 (브라우저 링크와 같은 요청)
   2) 제목에 회사 이름이 있는 기사만 남긴다
   3) 언론사마다 이용약관을 자동으로 찾아 읽고 (허용/금지/확인불가 + 근거 문장),
-     그걸 화면에 보여준 뒤 사용자가 y/n으로 최종 결정한다. 답은 output/terms_decisions.csv에 쌓인다.
+     그걸 화면에 보여준 뒤 사용자가 y/n으로 최종 결정한다. 답은 data/processed/terms_decisions.csv에 쌓인다.
   4) 남은 언론사 기사 N개(기본 10개)를 고르고, 각 URL이 robots.txt로 허용되는지 확인한다 (거부면 건너뜀)
   5) 요청 사이마다 SLEEP_SEC초 쉰다
   6) 본문은 메모리에서 숫자로 바꾼 뒤 바로 버린다. 파일에는 본문이 저장되지 않는다.
@@ -15,16 +15,17 @@ news_body_stats.py
   pip install requests pandas beautifulsoup4
 
 실행
-  python news_body_stats.py        <- 10개
-  python news_body_stats.py 30     <- 30개
+  python src/news_body_stats.py        <- 10개
+  python src/news_body_stats.py 30     <- 30개
 
 결과
-  output/terms_decisions.csv : 언론사별 약관 자동판정, 근거 문장, 내가 답한 y/n, 확인 일시
+  data/processed/terms_decisions.csv : 언론사별 약관 자동판정, 근거 문장, 내가 답한 y/n, 확인 일시
                                (한 번 답한 언론사는 다시 안 물어봄. 바꾸려면 그 줄을 지우면 됨)
-  output/news_stats.csv  : 날짜, 제목, 언론사, URL, 숫자들 (본문 없음)
+  data/processed/news_stats.csv  : 날짜, 제목, 언론사, URL, 숫자들 (본문 없음)
 """
 
 import json
+import os
 import re
 import sys
 import time
@@ -48,7 +49,7 @@ SLEEP_SEC = 5                         # 기사 사이 쉬는 시간 (초). 테�
 #   - 금지 문장이 있음            -> 그 언론사는 건너뜀
 #   - 약관 페이지를 못 찾거나 못 읽음 -> 확인 불가이므로 역시 건너뜀 (안전한 쪽)
 #   - 약관을 읽었고 금지 문장이 없음  -> 사용
-#   결과는 output/terms_check.csv 에 남는다 (어떤 문장 때문에 막았는지 포함).
+#   결과는 data/processed/terms_check.csv 에 남는다 (어떤 문장 때문에 막았는지 포함).
 # 자동 검사가 틀렸다고 직접 확인한 경우에만 아래 두 목록을 쓴다.
 MANUAL_ALLOW = []      # 약관을 직접 읽고 괜찮다고 확인한 도메인
 MANUAL_BLOCK = []      # 직접 읽고 금지라고 확인한 도메인
@@ -59,8 +60,16 @@ BAN_PATTERN = re.compile(
     r"|(수집|복제|추출).{0,40}?(자동화|프로그램|로봇|크롤|스크래핑|스파이더|매크로)"
     r"|crawl|scrap|spider|robot", re.I)
 TERMS_LINK_WORDS = ["이용약관", "서비스약관", "서비스 약관", "회원약관", "약관"]
-UA = "Mozilla/5.0 (capstone research bot; contact: your-email@example.com)"
-OUT = Path("output") / "news_stats.csv"
+# 언론사 서버에 남는 '이름표'. 연락처는 꼭 실제 이메일로 (아래 CONTACT_EMAIL 또는 환경변수 CONTACT_EMAIL)
+CONTACT_EMAIL = os.environ.get("CONTACT_EMAIL", "여기에_실제_이메일")
+if "@" not in CONTACT_EMAIL:
+    sys.exit("[멈춤] 연락처 이메일이 없습니다.\n"
+             "  news_body_stats.py 위쪽의 CONTACT_EMAIL = \"여기에_실제_이메일\" 을 실제 이메일로 바꾸거나\n"
+             "  PowerShell:  $env:CONTACT_EMAIL=\"내이메일@학교.ac.kr\"  로 설정한 뒤 다시 실행하세요.\n"
+             "  (언론사가 문제를 느끼면 연락할 수 있게 밝혀 두는 것이 선의의 수집 표시입니다)")
+UA = f"Mozilla/5.0 (capstone research bot; contact: {CONTACT_EMAIL})"
+from paths import RAW, PROC
+OUT = PROC / "news_stats.csv"
 
 # 세고 싶은 단어 (원하는 대로 바꿔도 됨)
 KEYWORDS = ["HBM", "D램", "낸드", "파운드리", "반도체", "실적", "영업이익", "주가", "엔비디아", "AI", "수출", "중국"]
@@ -77,8 +86,8 @@ BODY_SELECTORS = [
 
 
 # ---------------------------------------------------------------- 1) 기사 목록 (GDELT 1번 호출)
-LIST_CSV = Path("gdelt_list.csv")     # 브라우저에서 받은 기사 목록 CSV (있으면 GDELT를 안 부름)
-LIST_FILE = Path("gdelt_list.json")   # 브라우저에서 저장한 기사 목록 JSON (있으면 GDELT를 안 부름)
+LIST_CSV = RAW / "gdelt_list.csv"     # 브라우저에서 받은 기사 목록 CSV (있으면 GDELT를 안 부름)
+LIST_FILE = RAW / "gdelt_list.json"   # 브라우저에서 저장한 기사 목록 JSON (있으면 GDELT를 안 부름)
 BROWSER_LINK = ("https://api.gdeltproject.org/api/v2/doc/doc?query=(%22Samsung%20Electronics%22%20OR%20Hynix)"
                 "%20sourcelang:kor&mode=artlist&format=csv&maxrecords=250&timespan=7d&sort=datedesc")
 
@@ -115,7 +124,7 @@ def get_article_list():
             sys.exit("\n[GDELT 거절] 파이썬 요청이 계속 막힙니다. 브라우저로 받아서 쓰세요:\n"
                      f"  1) 이 주소를 크롬에서 엽니다:\n     {BROWSER_LINK}\n"
                      f"  2) 받은 파일을 이 코드와 같은 폴더에 '{LIST_CSV}' 이름으로 저장\n"
-                     "  3) 다시 python news_body_stats.py")
+                     "  3) 다시 python src/news_body_stats.py")
         arts = r.json().get("articles", []) if r.text.strip() else []
     df = pd.DataFrame(arts)
     if df.empty:
@@ -215,7 +224,7 @@ def check_terms(domain):
 
 
 # ---------------------------------------------------------------- 2-2) 사람이 최종 확인 (y/n)
-DECISIONS = Path("output") / "terms_decisions.csv"   # 한 번 답한 언론사는 다음 실행 때 다시 안 물어봄
+DECISIONS = PROC / "terms_decisions.csv"   # 한 번 답한 언론사는 다음 실행 때 다시 안 물어봄
 
 
 def load_decisions():
