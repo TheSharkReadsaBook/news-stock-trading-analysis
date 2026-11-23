@@ -34,12 +34,19 @@ OPEN, CLOSE = "09:00", "15:30"
 
 # 사용할 KOTE 감정 (미정 -> 일단 투자 심리와 가까운 4개. 바꾸려면 여기만 수정)
 KOTE_USE = ["불안/걱정", "공포/무서움", "기대감", "안심/신뢰"]
+# 감정 변수 쓰는 방식
+#   "group": 서로 많이 겹치는 감정을 묶어 2개로 (기대감-안심 상관 0.94, 불안-공포 0.87 이라 따로 넣으면 계수가 불안정)
+#   "each" : KOTE_USE 4개를 따로
+KOTE_MODE = "group"
+KOTE_GROUPS = {"긍정감정": ["기대감", "안심/신뢰"],
+               "부정감정": ["불안/걱정", "공포/무서움"]}
 
 # 장중 시황 기사(매매·주가 움직임을 보도한 기사) 제목 표현 -> 모델 B 장중 뉴스에서 제외
 MARKET_REPORT = r"특징주|급등|급락|강세|약세|상승세|하락세|상승 마감|하락 마감|장중|마감|순매수|순매도|주가|시총|신고가|신저가|[0-9.]+%\s*(?:↑|↓|상승|하락|올라|내려)"
 
 # 뉴스 없는 날 처리: "zero" = 감성 0 + has_news 표시 / "drop" = 그날 제외 (미정)
-NO_NEWS = "zero"
+#NO_NEWS = "zero"
+NO_NEWS = "drop"
 
 
 # ---------------------------------------------------------------- CSV 칸 맞추기 (embed_news.py 와 같은 함수)
@@ -79,6 +86,14 @@ def repair_csv(path):
 def parse_ts(series, tz_naive):
     """pubts / DATE 를 한국 시간으로. 숫자 14자리(시간대 없음)는 tz_naive 로 간주."""
     s = series.astype(str).str.strip()
+    # 숫자가 실수로 저장된 경우 (20261120123000.0) -> 14자리로
+    s = s.str.replace(r"^(\d{14})\.0+$", r"\1", regex=True)
+    # 예전 실행에서 pandas가 14자리 숫자를 '1970-01-01 기준 마이크로초'로 잘못 읽어 저장한 값 복원
+    # 예) 1970-08-23 12:05:19.234500 -> 20261119234500
+    bad = s.str.startswith("1970-")
+    if bad.any():
+        us = (pd.to_datetime(s[bad], errors="coerce") - pd.Timestamp("1970-01-01")) // pd.Timedelta(microseconds=1)
+        s[bad] = us.astype("Int64").astype(str)
     out = pd.Series(pd.NaT, index=s.index, dtype="datetime64[ns, Asia/Seoul]")
     digits = s.str.fullmatch(r"\d{14}")
     if digits.any():
@@ -184,11 +199,21 @@ def main():
     news["fb_net"] = news["fb_body_positive"] - news["fb_body_negative"]
     # FinBert는 긍정+중립+부정=1 이라 셋을 다 넣으면 겹친다 -> 순감성(긍정−부정) 하나만
     feat_cols = {"fb_net": "fb_net"}
-    for k in KOTE_USE:
-        if f"kote_{k}" in news.columns:
-            feat_cols[f"kote_{k}"] = "kote_" + re.sub(r"\W", "", k)
-        else:
-            print(f"  [주의] news_scores.csv 에 kote_{k} 가 없습니다.")
+    if KOTE_MODE == "group":
+        for gname, members in KOTE_GROUPS.items():
+            cols = [f"kote_{k}" for k in members if f"kote_{k}" in news.columns]
+            if len(cols) < len(members):
+                print(f"  [주의] {gname}: news_scores.csv 에 없는 감정이 있습니다 -> {set(f'kote_{k}' for k in members) - set(cols)}")
+            if cols:
+                news[f"kote_{gname}"] = news[cols].mean(axis=1)     # 기사별로 두 감정 점수의 평균
+                feat_cols[f"kote_{gname}"] = f"kote_{gname}"
+        print(f"  감정 변수: 묶음 방식 {KOTE_GROUPS}")
+    else:
+        for k in KOTE_USE:
+            if f"kote_{k}" in news.columns:
+                feat_cols[f"kote_{k}"] = "kote_" + re.sub(r"\W", "", k)
+            else:
+                print(f"  [주의] news_scores.csv 에 kote_{k} 가 없습니다.")
     agg = {}
     for win, tag in [("pre", "pre"), ("intra", "intra")]:
         g = news[news["window"] == win].groupby(["company", "trade_date"])
