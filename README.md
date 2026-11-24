@@ -21,8 +21,8 @@
         ▼
 [3] src/features/build_panel.py     기사를 장 전 / 장중으로 나눠 하루 단위로 합침
         ▼
-[4] src/analysis/model_ab.py       모델 M0 / A / B 비교
-        ├─ src/analysis/robust_checks.py   강건성 분석 (선택)
+[4] src/analysis/model_ab.py       변수 구성 M0 / A 비교
+        ├─ src/analysis/robust_checks.py   추가 분석
         └─ src/analysis/explain_pos.py     긍정감정 효과를 단순 비교로 확인 (선택)
         ▼
 [5] src/dashboard/make_dashboard.py    대시보드 생성
@@ -68,8 +68,8 @@ capstone/
 | `collect/fetch_krx.py` | KRX에서 ① 투자자별 거래실적(개인 매수·매도·순매수 → y), ② 종목 종가·수익률과 시장 수익률(KODEX 200 ETF → 통제변수)을 한 번에 수집 |
 | `features/build_panel.py` | 기사 시각으로 장 전 / 장중 / 장중 시황 기사 구분, 회사 × 날짜 표 생성 |
 | `analysis/eda.py` | 탐색적 데이터 분석 (results/eda/): 중복·결측 점검, 범주형·수치형 요약, 이상값(IQR·z), 변수별 히스토그램·박스플롯, 추이·상관 그래프 |
-| `analysis/model_ab.py` | 모델 M0·A·B 비교. 로지스틱 계수(Driscoll-Kraay 표준오차), 우도비 검정, 시간 순서 5분할·75/25 테스트 AUC (로지스틱·부스팅·랜덤포레스트·KNN·SVM). 기사 수 log, 초과수익률 사용 |
-| `analysis/robust_checks.py` | 강건성 분석: 상관·VIF, 하나씩 넣기, 묶음별 우도비 검정, 보조 y 회귀, 회사별, 기사 충분한 날만, 조건 바꾸기(기사 수 원값·윈저화·7월 제외·월 더미·날짜 군집 SE) |
+| `analysis/model_ab.py` | 변수 구성 M0(통제변수)·A(+장 전 뉴스) 비교. 로지스틱 계수(Driscoll-Kraay 표준오차), 시간 순서 5분할·75/25 테스트의 분류 평가지표(혼동행렬, 정확도, 정밀도, 재현율, F1, ROC-AUC), 분류 모델 5종(로지스틱·부스팅·랜덤포레스트·KNN·SVM) |
+| `analysis/robust_checks.py` | 추가 분석(강건성 검정): 상관·VIF, 하나씩 넣기, 묶음별 예측 성능(ROC-AUC), 추가 분석용 종속변수 회귀, 회사별, 기사 충분한 날만, 조건 바꾸기(기사 수 원값·윈저화·급등락 기간 제외·월 더미·장중 뉴스 통제·날짜 군집 SE) |
 | `analysis/explain_pos.py` | 긍정감정 수준별 개인 순매수일 비율, 금융 감성 × 긍정감정 2×2 비교 (화면 출력만) |
 | `dashboard/make_dashboard.py` | 결과를 하나의 HTML 대시보드로 생성 |
 | `paths.py` | 직접 실행 X. 폴더 위치(data/raw, data/processed, results)를 정함 |
@@ -94,8 +94,8 @@ capstone/
 | `panel_columns.csv` | data/processed | build_panel | panel.csv 컬럼 설명 (구분, 뜻, 계산식) |
 | `news_assigned.csv` | data/processed | build_panel | 기사별로 배정된 날짜·시간대 (확인용) |
 | `model_coef.csv` | results | model_ab | 뉴스 심리 1표준편차당 살 확률 변화(%p), p값 |
-| `model_compare.csv` | results | model_ab | 모델별 AUC·정확도, 우도비 검정 |
-| `robust_checks.csv` | results | robust_checks | 강건성 분석 계수·p값 전체 |
+| `model_compare.csv` | results | model_ab | 5분할 평균 ROC-AUC·F1, 테스트 분류 평가지표·혼동행렬, AUC 차이 신뢰구간 |
+| `robust_checks.csv` | results | robust_checks | 추가 분석 계수·p값 전체 |
 | `dashboard.html` | results | make_dashboard | 브라우저로 여는 대시보드 |
 | `*.bak` | data/crawl | embed_news, build_panel | CSV 자동 수정 전 백업. 문제 없으면 삭제 가능 |
 
@@ -133,7 +133,7 @@ python src/collect/fetch_krx.py            # --only trading 또는 --only prices
 python src/features/build_panel.py
 python src/analysis/eda.py               # 탐색적 데이터 분석 (표 + 그래프)
 python src/analysis/model_ab.py
-python src/analysis/robust_checks.py        # 선택: 강건성 분석
+python src/analysis/robust_checks.py        # 추가 분석
 python src/analysis/explain_pos.py          # 선택: 긍정감정 효과 단순 비교
 python src/dashboard/make_dashboard.py
 ```
@@ -155,15 +155,11 @@ python src/dashboard/make_dashboard.py
 | `KOTE_MODE` | `"group"` (기본) | 긍정감정 = (기대감 + 안심/신뢰) ÷ 2, 부정감정 = (불안/걱정 + 공포/무서움) ÷ 2. 감정끼리 상관이 높아(0.94, 0.87) 묶어 씀 |
 | | `"each"` | 감정 4개를 따로 씀 |
 | `NO_NEWS` | `"drop"` (주 분석) | 장 전 기사가 없는 날 제외 |
-| | `"zero"` | 기사 없는 날 심리 점수를 0으로 채우고 has_news=0 표시 (강건성 확인용) |
+| | `"zero"` | 기사 없는 날 심리 점수를 0으로 채우고 has_news=0 표시 |
 
-## 주요 결과 (2026-11-23, 주 분석 516행)
+## 주요 결과
 
-- 금융 감성을 통제하면, 장 전 뉴스의 **긍정감정이 1표준편차 높을 때 개인 순매수 확률 +9.6%p** (p=0.010)
-- 장 전 뉴스 변수 묶음의 설명력 유의 (M0 대비 우도비 검정 p=0.014)
-- 표본 외 예측 성능은 유의하게 개선되지 않음 (AUC 0.588 → 0.598)
-- 장중 뉴스는 추가 설명력 없음 (장중 기사 부족)
-- 자세한 결과: `docs/` 의 보고서 8장
+- 최종 수집 자료로 재분석 후 기재 (`docs/` 의 보고서 8장)
 
 ---
 

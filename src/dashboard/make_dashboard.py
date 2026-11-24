@@ -3,10 +3,10 @@ make_dashboard.py
 data/processed, results 폴더의 분석 결과로 웹 대시보드(HTML 파일 1개)를 만든다. 인터넷 없이 브라우저로 열린다.
 
   화면
-    1) 요약 숫자: 기간, 거래일, 기사 수, 개인이 산 날 비율, 장 전 뉴스 예측력(AUC)
+    1) 요약 숫자: 기간, 거래일, 기사 수, 순매수일 비율, 장 전 뉴스 예측력(ROC-AUC)
     2) 날짜별: 장 전 뉴스 심리(순감성)  /  개인 순매수 비율   (같은 날짜 축, 그래프 2개)
-    3) 개인이 '산 날'과 '판 날'의 장 전 뉴스 감정 평균 비교
-    4) 모델 A·B 결과 (맞히기 점수 AUC, 뉴스 심리 1표준편차당 확률 변화)
+    3) 순매수일과 순매도일의 장 전 뉴스 감정 평균 비교
+    4) M0·A 결과 (5분할 평균 ROC-AUC, 테스트 분류 평가지표·혼동행렬, 뉴스 심리 1표준편차당 확률 변화)
     5) 날짜를 누르면 그날 배정된 기사 목록 (제목, 시간대, 감성, 대표 감정)
 
 준비 (있는 것만 씀. panel.csv 는 꼭 필요)
@@ -51,7 +51,7 @@ def build():
     daily = panel[["company", "trade_date", "buy", "net_ratio", "pre_fb_net", "pre_n_news"] + kote_cols].copy()
     daily = daily.rename(columns={"trade_date": "date"})
 
-    # 산 날 vs 판 날 감정 평균 (뉴스 있는 날만)
+    # 순매수일 vs 순매도일 감정 평균 (뉴스 있는 날만)
     emo = []
     has = panel[panel["pre_has_news"] == 1] if "pre_has_news" in panel else panel
     for comp, g in list(has.groupby("company")) + [("전체", has)]:
@@ -79,18 +79,21 @@ def build():
                              "top": str(getattr(r, "kote_top3", "") or "").replace("nan", "")})
 
     # 모델 결과
-    model = {"perf": [], "coef": []}
+    model = {"perf": [], "coef": [], "test": []}
     cmp_, coef = read("model_compare.csv"), read("model_coef.csv")
     if cmp_ is not None:
         for r in cmp_.to_dict("records"):
             g = str(r.get("구분", ""))
-            if g.startswith("3-1") and pd.notna(r.get("평균 AUC")):          # 시간 순서 5분할 평균 AUC
-                model["perf"].append({"model": str(r["모델"]), "auc": float(r["평균 AUC"]), "diff": False, "lo": None, "hi": None})
-            elif "AUC 차이" in g and pd.notna(r.get("AUC 차이")):            # 뉴스를 더한 효과와 95% 신뢰구간
+            if "시간 순서" in g and pd.notna(r.get("평균 ROC-AUC")):          # 시간 순서 5분할 평균 ROC-AUC
+                model["perf"].append({"model": str(r["모델"]), "auc": float(r["평균 ROC-AUC"]), "diff": False, "lo": None, "hi": None})
+            elif "AUC 차이" in g and pd.notna(r.get("AUC 차이")):            # 장 전 뉴스를 더한 효과와 95% 신뢰구간
                 model["perf"].append({"model": str(r["모델"]), "auc": float(r["AUC 차이"]), "diff": True,
                                       "lo": float(r["CI 하한"]), "hi": float(r["CI 상한"])})
+            elif "테스트 성능" in g and pd.notna(r.get("정확도")):             # 75/25 테스트 분류 평가지표
+                model["test"].append({k: (str(r[k]) if k == "모델" else float(r[k]) if pd.notna(r.get(k)) else None)
+                                      for k in ["모델", "정확도", "정밀도", "재현율", "F1", "ROC-AUC", "TN", "FP", "FN", "TP"]})
     if coef is not None:
-        c = coef[coef["변수"].str.startswith(("pre_", "intra_")) & ~coef["변수"].str.endswith(("n_news", "has_news"))]
+        c = coef[coef["변수"].str.startswith("pre_") & ~coef["변수"].str.endswith(("n_news", "has_news"))]
         for _, r in c.iterrows():
             model["coef"].append({"model": r["모델"], "var": r["변수"], "me": float(r["확률변화(%p)"]), "p": float(r["p값"])})
 
@@ -113,7 +116,7 @@ def build():
 TEMPLATE = r"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <!--REFRESH-->
-<title>Dashboard</title>
+<title>투자는 심리다</title>
 <style>
 :root{color-scheme:light;--bg:#f6f5f2;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--line:#e4e2dc;--axis:#c3c2b7;
  --s1:#2a78d6;--s2:#eb6834;--buy:#2a78d6;--sell:#e34948;--mid:#f0efec;--focus:#2a78d6}
@@ -144,22 +147,22 @@ td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}a{c
 .empty{color:var(--muted);padding:12px 0}.hit{cursor:pointer}
 button.theme{border:1px solid var(--line);background:var(--surface);color:var(--ink2);border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit}
 </style></head><body><div class="wrap">
-<div class="top"><div><h1>test</h1><p class="sub">장 시작 전 뉴스 심리가 그날 개인 투자자의 '사자 / 팔자'를 움직이는가 · 삼성전자 · SK하이닉스</p></div>
+<div class="top"><div><h1>투자는 심리다</h1><p class="sub">장 시작 전 뉴스 심리가 그날 개인 투자자의 '사자 / 팔자'를 움직이는가 · 삼성전자 · SK하이닉스</p></div>
 <div><span class="note" id="built"></span> <button class="theme" id="theme" type="button">화면 밝기</button></div></div>
 
 <div class="filters"><div class="seg" id="fComp"></div><div class="seg" id="fRange"></div></div>
 <div class="tiles" id="tiles"></div>
 
 <div class="card"><h2>장 전 뉴스 심리 (순감성)</h2><p class="note">전날 15:30 ~ 당일 09:00 기사들의 FinBert 긍정 − 부정 평균. 위쪽일수록 낙관적인 뉴스. 점이 없는 날은 장 전 기사 없음. 날짜를 누르면 아래에 그날 기사가 나옵니다.</p><div id="cSent"></div></div>
-<div class="card"><h2>개인 순매수 비율</h2><p class="note">(개인 매수 − 매도) ÷ (매수 + 매도). 위로 = 개인이 산 날(사자), 아래로 = 판 날(팔자).</p>
-<div class="legend"><span><i style="background:var(--buy)"></i>샀다</span><span><i style="background:var(--sell)"></i>팔았다</span></div><div id="cNet"></div></div>
+<div class="card"><h2>개인 순매수 비율</h2><p class="note">(개인 매수 − 매도) ÷ (매수 + 매도). 위로 = 순매수일, 아래로 = 순매도일.</p>
+<div class="legend"><span><i style="background:var(--buy)"></i>순매수</span><span><i style="background:var(--sell)"></i>순매도</span></div><div id="cNet"></div></div>
 
 <div class="grid2">
-<div class="card"><h2>개인이 산 날 vs 판 날, 장 전 뉴스 감정 (KOTE)</h2><p class="note">뉴스가 있었던 날만. 막대 차이가 클수록 그 감정이 개인의 선택과 함께 움직였다는 뜻(인과는 모델 결과로 판단).</p>
-<div class="legend"><span><i style="background:var(--s1)"></i>산 날</span><span><i style="background:var(--s2)"></i>판 날</span></div><div id="cEmo"></div></div>
-<div class="card"><h2>모델 맞히기 점수 (시간 순서 5분할 평균 AUC)</h2><p class="note">앞 기간으로 학습해 바로 뒤 기간을 맞힌 점수의 평균. 0.5 = 찍기, 1 = 완벽. 통제만(M0)보다 높아야 뉴스 심리가 예측에 도움이 된다는 뜻. 아래 신뢰구간은 앞 75% 학습 / 뒤 25% 테스트 기준.</p><div id="cAuc"></div><div id="cDiff"></div></div>
+<div class="card"><h2>순매수일 vs 순매도일, 장 전 뉴스 감정 (KOTE)</h2><p class="note">뉴스가 있었던 날만. 막대 차이가 클수록 그 감정이 개인의 선택과 함께 움직였다는 뜻(인과는 모델 결과로 판단).</p>
+<div class="legend"><span><i style="background:var(--s1)"></i>순매수일</span><span><i style="background:var(--s2)"></i>순매도일</span></div><div id="cEmo"></div></div>
+<div class="card"><h2>예측 성능 (시간 순서 5분할 평균 ROC-AUC)</h2><p class="note">앞 기간으로 학습해 바로 뒤 기간을 맞힌 점수의 평균. 0.5 = 무작위, 1 = 완벽. 통제변수만(M0)보다 높아야 장 전 뉴스 심리가 예측에 도움이 된다는 뜻. 아래 신뢰구간과 표는 앞 75% 학습 / 뒤 25% 테스트 기준.</p><div id="cAuc"></div><div id="cDiff"></div><div id="tTest"></div></div>
 </div>
-<div class="card"><h2>뉴스 심리 1표준편차 변화 → 개인이 살 확률 변화</h2><p class="note">로지스틱 회귀 평균 한계효과(%p). A = 장 전 뉴스만(예측), B = 장 전 + 장중 사건뉴스(설명). * p&lt;.05 ** p&lt;.01 *** p&lt;.001</p><div id="tCoef"></div></div>
+<div class="card"><h2>장 전 뉴스 심리 1표준편차 변화 → 순매수 확률 변화</h2><p class="note">로지스틱 회귀 평균 한계효과(%p), 모델 A(통제변수 + 장 전 뉴스). * p&lt;.05 ** p&lt;.01 *** p&lt;.001</p><div id="tCoef"></div></div>
 <div class="card"><h2 id="artTitle">기사 목록</h2><p class="note">위 그래프에서 날짜를 누르세요. 본문은 저장하지 않았고 제목·점수만 보여줍니다.</p><div id="tArt"></div></div>
 <p class="note">데이터: 한국거래소 투자자별 거래실적(pykrx) · GDELT GKG 기사 목록 · KR-FinBert-SC, KOTE 점수. 기사 본문은 저장하지 않음.</p>
 </div><div id="tip" role="tooltip"></div>
@@ -186,9 +189,9 @@ function filters(){const comps=[...new Set(D.daily.map(d=>d.company))].sort((a,b
 function tiles(){const r=rows(),m=D.meta;const buy=r.filter(d=>d.buy===1).length;const withNews=r.filter(d=>d.pre_n_news>0).length;
  const a=D.model.perf.find(p=>p.model.startsWith('A ')&&p.model.includes('로지스틱')),base=D.model.perf.find(p=>p.model.includes('어제'));
  const T=[['거래일',`${r.length}일`,`${r.length?r[0].date:'–'} ~ ${r.length?r[r.length-1].date:'–'}`],
- ['개인이 산 날',r.length?(100*buy/r.length).toFixed(0)+'%':'–',`${buy}일 / ${r.length}일`],
+ ['순매수일',r.length?(100*buy/r.length).toFixed(0)+'%':'–',`${buy}일 / ${r.length}일`],
  ['장 전 뉴스 있는 날',r.length?(100*withNews/r.length).toFixed(0)+'%':'–',`분석 기사 ${m.n_articles.toLocaleString()}건 (두 회사)`],
- ['장 전 뉴스 예측력 (AUC)',a?fmt(a.auc,3):'–',a&&base?`기준선(어제 따라하기) ${fmt(base.auc,3)}`:'model_ab.py 실행 후 표시']];
+ ['장 전 뉴스 예측력 (ROC-AUC)',a?fmt(a.auc,3):'–',a&&base?`비교 기준(어제 따라 하기) ${fmt(base.auc,3)}`:'model_ab.py 실행 후 표시']];
  const box=$('#tiles');box.replaceChildren();for(const [k,v,n] of T){const d=document.createElement('div');d.className='tile';const a1=document.createElement('div');a1.className='k';a1.textContent=k;const a2=document.createElement('div');a2.className='v';a2.textContent=v;const a3=document.createElement('div');a3.className='n';a3.textContent=n;d.append(a1,a2,a3);box.appendChild(d)}}
 
 function timeChart(box,r,key,kind){box.replaceChildren();const W=1100,H=230,L=44,R=12,T=10,B=26;const svg=el('svg',{viewBox:`0 0 ${W} ${H}`,role:'img'},box);
@@ -208,7 +211,7 @@ function timeChart(box,r,key,kind){box.replaceChildren();const W=1100,H=230,L=44
  const hit=el('rect',{x:L,y:T,width:W-L-R,height:H-T-B,fill:'transparent',class:'hit'},svg);
  const idx=ev=>{const b=svg.getBoundingClientRect();const px=(ev.clientX-b.left)/b.width*W;return Math.max(0,Math.min(n-1,Math.floor((px-L)/bw)))};
  hit.addEventListener('pointermove',ev=>{const i=idx(ev),d=r[i];hair.setAttribute('x1',x(i));hair.setAttribute('x2',x(i));hair.setAttribute('visibility','visible');
-  showTip(ev,[[css('--s1'),fmt(d.pre_fb_net,3),'장 전 뉴스 순감성'],[d.buy?css('--buy'):css('--sell'),fmt(d.net_ratio,3),d.buy?'개인 순매수 비율 (샀다)':'개인 순매수 비율 (팔았다)'],['transparent',String(d.pre_n_news??0),'장 전 기사 수']],`${d.company} · ${d.date}`)});
+  showTip(ev,[[css('--s1'),fmt(d.pre_fb_net,3),'장 전 뉴스 순감성'],[d.buy?css('--buy'):css('--sell'),fmt(d.net_ratio,3),d.buy?'개인 순매수 비율 (순매수)':'개인 순매수 비율 (순매도)'],['transparent',String(d.pre_n_news??0),'장 전 기사 수']],`${d.company} · ${d.date}`)});
  hit.addEventListener('pointerleave',()=>{hair.setAttribute('visibility','hidden');hideTip()});
  hit.addEventListener('click',ev=>{S.day=r[idx(ev)].date;render();$('#artTitle').scrollIntoView({behavior:'smooth',block:'start'})})}
 
@@ -224,11 +227,11 @@ function hbars(box,items,series,opt={}){box.replaceChildren();if(!items.length){
    const h=el('rect',{x:L,y:yy-1,width:W-L-R,height:14,fill:'transparent'},svg);h.addEventListener('pointermove',ev=>showTip(ev,[[s.color(it),s.fmt(v),s.name]],it.label));h.addEventListener('pointerleave',hideTip)})});}
 
 function emo(){const it=D.emo.filter(e=>e.company===S.comp).map(e=>({label:e.var,buy:e.buy,sell:e.sell}));
- hbars($('#cEmo'),it,[{key:'buy',name:'산 날 평균',color:()=>css('--s1'),fmt:v=>fmt(v,3)},{key:'sell',name:'판 날 평균',color:()=>css('--s2'),fmt:v=>fmt(v,3)}],{L:130})}
+ hbars($('#cEmo'),it,[{key:'buy',name:'순매수일 평균',color:()=>css('--s1'),fmt:v=>fmt(v,3)},{key:'sell',name:'순매도일 평균',color:()=>css('--s2'),fmt:v=>fmt(v,3)}],{L:130})}
 
-function auc(){const P=D.model.perf.filter(p=>!p.diff).map(p=>({label:p.model.replace(/ \((.+)\)$/,' · $1'),auc:p.auc,base:p.model.startsWith('기준')}));
- hbars($('#cAuc'),P,[{key:'auc',name:'AUC',color:it=>it.base?css('--muted'):css('--s1'),fmt:v=>fmt(v,3)}],{lo:0.3,hi:Math.max(0.8,...P.map(p=>p.auc)),ref:0.5,refLabel:'0.5 찍기',L:205,empty:'model_ab.py 를 실행하면 표시됩니다.'});
- const box=$('#cDiff');box.replaceChildren();for(const p of D.model.perf.filter(p=>p.diff)){const d=document.createElement('p');d.className='note';const sig=(p.lo>0||p.hi<0)?'유의':'유의하지 않음';d.textContent=`${p.model}: AUC ${p.auc>=0?'+':''}${fmt(p.auc,3)} [95% 신뢰구간 ${fmt(p.lo,3)} ~ ${fmt(p.hi,3)}] → ${sig}`;box.appendChild(d)}}
+function auc(){const P=D.model.perf.filter(p=>!p.diff).map(p=>({label:p.model.replace(/ \((.+)\)$/,' · $1'),auc:p.auc,base:p.model.startsWith('비교 기준')}));
+ hbars($('#cAuc'),P,[{key:'auc',name:'ROC-AUC',color:it=>it.base?css('--muted'):css('--s1'),fmt:v=>fmt(v,3)}],{lo:0.3,hi:Math.max(0.8,...P.map(p=>p.auc)),ref:0.5,refLabel:'0.5 무작위',L:205,empty:'model_ab.py 를 실행하면 표시됩니다.'});
+ const box=$('#cDiff');box.replaceChildren();for(const p of D.model.perf.filter(p=>p.diff)){const d=document.createElement('p');d.className='note';const sig=(p.lo>0||p.hi<0)?'유의':'유의하지 않음';d.textContent=`${p.model}: ROC-AUC ${p.auc>=0?'+':''}${fmt(p.auc,3)} [95% 신뢰구간 ${fmt(p.lo,3)} ~ ${fmt(p.hi,3)}] → ${sig}`;box.appendChild(d)}}
 
 function coef(){const box=$('#tCoef');box.replaceChildren();const C=D.model.coef;if(!C.length){const p=document.createElement('p');p.className='empty';p.textContent='model_ab.py 를 실행하면 표시됩니다.';box.appendChild(p);return}
  const models=[...new Set(C.map(c=>c.model))],vars=[...new Set(C.map(c=>c.var))];const st=p=>p<.001?'***':p<.01?'**':p<.05?'*':'';
@@ -238,14 +241,25 @@ function coef(){const box=$('#tCoef');box.replaceChildren();const C=D.model.coef
 
 function arts(){const box=$('#tArt');box.replaceChildren();if(!S.day){$('#artTitle').textContent='기사 목록';const p=document.createElement('p');p.className='empty';p.textContent='날짜를 누르면 그날 배정된 기사가 나옵니다.';box.appendChild(p);return}
  const A=D.articles.filter(a=>a.company===S.comp&&a.date===S.day);const d=D.daily.find(x=>x.company===S.comp&&x.date===S.day);
- $('#artTitle').textContent=`${S.comp} · ${S.day} · 개인 ${d&&d.buy?'샀다':'팔았다'} (순매수 비율 ${fmt(d&&d.net_ratio,3)}) · 기사 ${A.length}건`;
+ $('#artTitle').textContent=`${S.comp} · ${S.day} · 개인 ${d&&d.buy?'순매수':'순매도'} (순매수 비율 ${fmt(d&&d.net_ratio,3)}) · 기사 ${A.length}건`;
  if(!A.length){const p=document.createElement('p');p.className='empty';p.textContent='이 날짜에 배정된 기사가 없습니다.';box.appendChild(p);return}
  const t=document.createElement('table'),h=t.createTHead().insertRow();for(const s of ['시각','시간대','제목','순감성','대표 감정']){const th=document.createElement('th');th.textContent=s;h.appendChild(th)}
  const b=t.createTBody();for(const a of A.sort((x,y)=>x.ts<y.ts?-1:1)){const r=b.insertRow();r.insertCell().textContent=a.ts.slice(5);const w=r.insertCell(),pl=document.createElement('span');pl.className='pill';pl.textContent=a.window;w.appendChild(pl);
   const tc=r.insertCell(),ln=document.createElement('a');ln.href=a.url;ln.target='_blank';ln.rel='noopener';ln.textContent=a.title;tc.appendChild(ln);const n=r.insertCell();n.className='num';n.textContent=fmt(a.fb_net,2);r.insertCell().textContent=a.top}
  box.appendChild(t)}
 
-function render(){filters();tiles();const r=rows();timeChart($('#cSent'),r,'pre_fb_net','line');timeChart($('#cNet'),r,'net_ratio','bar');emo();auc();coef();arts()}
+function test(){const box=$('#tTest');box.replaceChildren();const R=D.model.test;if(!R.length)return;
+ const t=document.createElement('table'),h=t.createTHead().insertRow();const K=['정확도','정밀도','재현율','F1','ROC-AUC'];
+ for(const s of ['모델 (테스트 기간)',...K]){const th=document.createElement('th');th.textContent=s;h.appendChild(th)}
+ const b=t.createTBody();for(const x of R){const r=b.insertRow();r.insertCell().textContent=x['모델'].replace(/ \((.+)\)$/,' · $1');for(const k of K){const td=r.insertCell();td.className='num';td.textContent=x[k]==null?'–':fmt(x[k],3)}}
+ box.appendChild(t);
+ for(const name of ['M0 통제만 (로지스틱)','A 장전뉴스 (로지스틱)']){const x=R.find(y=>y['모델']===name);if(!x)continue;
+  const p=document.createElement('p');p.className='note';p.textContent=`혼동행렬 · ${name.replace(' (로지스틱)',' · 로지스틱')}`;box.appendChild(p);
+  const c=document.createElement('table'),hh=c.createTHead().insertRow();for(const s of ['','예측 순매도','예측 순매수']){const th=document.createElement('th');th.textContent=s;hh.appendChild(th)}
+  const bb=c.createTBody();for(const [lab,a,bv] of [['실제 순매도',x.TN,x.FP],['실제 순매수',x.FN,x.TP]]){const r=bb.insertRow();r.insertCell().textContent=lab;for(const v of [a,bv]){const td=r.insertCell();td.className='num';td.textContent=v==null?'–':String(Math.round(v))}}
+  box.appendChild(c)}}
+
+function render(){filters();tiles();const r=rows();timeChart($('#cSent'),r,'pre_fb_net','line');timeChart($('#cNet'),r,'net_ratio','bar');emo();auc();test();coef();arts()}
 $('#built').textContent=`업데이트 ${D.meta.built}${D.meta.watch?' · 5분마다 자동 새로고침':''}`;
 $('#theme').onclick=()=>{const r=document.documentElement,cur=r.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');r.dataset.theme=cur==='dark'?'light':'dark';render()};
 render();

@@ -13,11 +13,11 @@ eda.py
   0_hist.png            수치형 변수별 히스토그램
   0_box.png             수치형 변수별 상자그림 (이상값 확인)
   1_net_ratio.png       개인 순매수 비율 날짜별 추이 (회사별)
-  2_buy_rate.png        개인이 산 날 비율: 회사별 · 요일별
+  2_buy_rate.png        순매수일 비율: 회사별 · 요일별
   3_news_count.png      하루 기사 수 분포 (장 전 / 장중) + 기사 시각(시) 분포
   4_sentiment.png       장 전 뉴스 심리 날짜별 추이 (5거래일 이동평균)
   5_corr.png            변수 간 상관 히트맵 (+ corr.csv)
-  6_buy_vs_sell.png     개인이 산 날 vs 판 날의 장 전 뉴스 심리 분포
+  6_buy_vs_sell.png     순매수일 vs 순매도일의 장 전 뉴스 심리 분포
 """
 import sys as _sys
 from pathlib import Path as _Path
@@ -177,13 +177,13 @@ for ax, (comp, g) in zip(axes, df.groupby("company")):
     ax.bar(g["trade_date"], g["net_ratio"], color=colors, width=1.0, zorder=3)
     ax.plot(g["trade_date"], g["net_ratio"].rolling(20, min_periods=5).mean(), color=INK, lw=1.4, zorder=4, label="20거래일 이동평균")
     ax.axhline(0, color=MUTED, lw=0.8)
-    ax.set_title(f"{comp}  (개인이 산 날 {g['buy'].mean():.1%})", loc="left", fontsize=10.5, color=INK)
+    ax.set_title(f"{comp}  (순매수일 {g['buy'].mean():.1%})", loc="left", fontsize=10.5, color=INK)
     ax.set_ylabel("net_ratio", fontsize=9, color=MUTED); style(ax)
 axes[0].legend(frameon=False, fontsize=8.5, loc="upper right")
 fig.suptitle("개인 순매수 비율 추이 (파랑 = 순매수, 주황 = 순매도)", x=0.01, ha="left", fontsize=12, color=INK)
 save(fig, "1_net_ratio.png")
 
-# ---------------------------------------------------------------- 2) 개인이 산 날 비율: 회사별 · 요일별
+# ---------------------------------------------------------------- 2) 순매수일 비율: 회사별 · 요일별
 wd_name = ["월", "화", "수", "목", "금"]
 df["요일"] = df["trade_date"].dt.dayofweek.map(dict(enumerate(wd_name)))
 fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), gridspec_kw={"width_ratios": [1, 2]})
@@ -201,8 +201,8 @@ axes[1].set_title("요일별", loc="left", fontsize=10.5, color=INK)
 axes[1].legend(frameon=False, fontsize=8.5)
 for ax in axes:
     ax.axhline(df["buy"].mean() * 100, color=MUTED, lw=0.8, ls="--"); ax.set_ylim(0, 80)
-    ax.set_ylabel("개인이 산 날 (%)", fontsize=9, color=MUTED); style(ax)
-fig.suptitle(f"개인이 순매수한 날의 비율 (점선 = 전체 {df['buy'].mean():.1%})", x=0.01, ha="left", fontsize=12, color=INK)
+    ax.set_ylabel("순매수일 비율 (%)", fontsize=9, color=MUTED); style(ax)
+fig.suptitle(f"순매수일 비율 (점선 = 전체 {df['buy'].mean():.1%})", x=0.01, ha="left", fontsize=12, color=INK)
 save(fig, "2_buy_rate.png")
 
 # ---------------------------------------------------------------- 3) 기사 수 분포 + 기사 시각
@@ -261,10 +261,10 @@ ax.set_title("변수 간 상관계수 (빨강 = 같이 오름, 파랑 = 반대�
 save(fig, "5_corr.png")
 cm.round(3).to_csv(OUT / "corr.csv", encoding="utf-8-sig")
 
-# ---------------------------------------------------------------- 6) 산 날 vs 판 날
+# ---------------------------------------------------------------- 6) 순매수일 vs 순매도일
 fig, axes = plt.subplots(1, len(sent), figsize=(3.6 * len(sent), 3.8))
 axes = np.atleast_1d(axes)
-print("\n[개인이 산 날 vs 판 날: 장 전 뉴스 심리 평균]")
+print("\n[순매수일 vs 순매도일: 장 전 뉴스 심리 평균]")
 for ax, c in zip(axes, sent):
     data = [df.loc[df["buy"] == 0, c], df.loc[df["buy"] == 1, c]]
     bp = ax.boxplot(data, widths=0.5, patch_artist=True, showfliers=False)
@@ -273,10 +273,10 @@ for ax, c in zip(axes, sent):
     for med in bp["medians"]:
         med.set_color(INK)
     m0, m1 = data[0].mean(), data[1].mean()
-    ax.set_xticks([1, 2]); ax.set_xticklabels([f"판 날\n평균 {m0:.3f}", f"산 날\n평균 {m1:.3f}"], fontsize=8.5)
+    ax.set_xticks([1, 2]); ax.set_xticklabels([f"순매도일\n평균 {m0:.3f}", f"순매수일\n평균 {m1:.3f}"], fontsize=8.5)
     ax.set_title(names.get(c, c), loc="left", fontsize=10, color=INK); style(ax)
-    print(f"  {names.get(c, c):<22} 판 날 {m0:.3f} | 산 날 {m1:.3f} | 차이 {m1 - m0:+.3f}")
-fig.suptitle("개인이 판 날 vs 산 날의 장 전 뉴스 심리 (단순 비교, 통제변수 없음)", x=0.01, ha="left", fontsize=12, color=INK)
+    print(f"  {names.get(c, c):<22} 순매도일 {m0:.3f} | 순매수일 {m1:.3f} | 차이 {m1 - m0:+.3f}")
+fig.suptitle("순매도일 vs 순매수일의 장 전 뉴스 심리 (단순 비교, 통제변수 없음)", x=0.01, ha="left", fontsize=12, color=INK)
 save(fig, "6_buy_vs_sell.png")
 
 print(f"\n완료: {OUT}")

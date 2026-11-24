@@ -1,15 +1,15 @@
 """
 robust_checks.py
-model_ab.py 의 주 분석(모델 A) 결과가 분석 조건을 바꿔도 유지되는지 확인하는 강건성 분석.
+model_ab.py 의 모델 A 결과가 분석 조건을 바꿔도 유지되는지 확인하는 추가 분석(강건성 검정).
 
   1) 장 전 뉴스 변수끼리 상관 · VIF : 변수끼리 너무 겹쳐서 부호가 뒤집힌 건 아닌지
   2) 하나씩 넣기                    : 뉴스 변수를 하나씩만 넣어도 같은 방향·크기인지
-  3) FinBert만 / KOTE만             : 어느 쪽 변수 묶음이 설명력을 내는지 (우도비 검정)
-  4) 보조 y: net_ratio, buy_intensity : 방향(0/1)이 아니라 강도로 봐도 같은지 (OLS)
+  3) 변수 묶음별 예측 성능          : FinBert만 / KOTE만 / 심리 전부 / 전부를 통제변수에 더했을 때 시간 순서 5분할 평균 ROC-AUC
+  4) 추가 분석용 종속변수           : net_ratio, buy_intensity 로 봐도 같은지 (OLS)
   5) 회사별                          : 삼성전자, SK하이닉스 각각에서도 나오는지
   6) 기사가 충분한 날만              : 기사 수 하위 25% / 하위 50% 날을 빼도 같은지
   7) 조건 바꾸기 (모델 A 다시 추정)
-       기사 수 원값(log 안 함) | 수익률 상하위 1% 윈저화 | 2026년 7월(급등락) 제외 | 월 더미 추가 | 날짜 군집 표준오차
+       기사 수 원값(log 안 함) | 수익률 상하위 1% 윈저화 | 2026년 7월 급등락 기간(07-01 ~ 08-03) 제외 | 월 더미 추가 | 장중 뉴스 통제(장중 기사 없는 날 제외) | 날짜 군집 표준오차
 
 준비: data/processed/panel.csv (build_panel.py 결과)
 실행: python src/analysis/robust_checks.py
@@ -26,7 +26,9 @@ import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import PROC, RES
-from analysis.model_ab import CONT_CONTROLS, CONTROLS, dk_meat, logit_fit, news_cols, prepare, standardize, stars
+from sklearn.model_selection import TimeSeriesSplit
+from model_ab import (CONT_CONTROLS, CONTROLS, N_SPLITS, auc, classifiers, dk_meat, logit_fit, news_cols, prepare,
+                      standardize, stars)
 
 KOTE_PREFIX = "pre_kote_"
 
@@ -83,7 +85,7 @@ def main():
     if not f.exists():
         sys.exit("data/processed/panel.csv 가 없습니다. 먼저 python src/features/build_panel.py")
     raw = pd.read_csv(f).sort_values(["trade_date", "company"]).reset_index(drop=True)
-    df = prepare(raw)                                              # 주 분석과 같은 전처리
+    df = prepare(raw)                                              # model_ab.py 와 같은 전처리
 
     pre = drop_const(df, [c for c in news_cols(df, "pre") if not c.endswith("has_news")])
     controls = drop_const(df, CONTROLS)
@@ -104,7 +106,7 @@ def main():
         rows.append({"분석": "1) VIF", "변수": c, "계수": v[c]})
 
     # 2) 하나씩 넣기
-    print("\n=== 2) 뉴스 변수를 하나씩만 넣었을 때 (통제변수 포함, 개인이 살 확률 변화) ===")
+    print("\n=== 2) 뉴스 변수를 하나씩만 넣었을 때 (통제변수 포함, 순매수 확률 변화) ===")
     for c in pre:
         cols = controls + [c]
         t, _ = logit_fit(Z[cols].values.astype(float), yb, Z["trade_date"], cols)
@@ -112,34 +114,42 @@ def main():
         rows.append({"분석": "2) 하나씩", "y": "buy", **r.to_dict()})
         print(f"  {c:<22} {fmt(r)}")
 
-    # 3) 묶음별 우도비 검정
-    print("\n=== 3) 변수 묶음별 우도비 검정 (통제변수만 있는 모델 대비) ===")
-    _, ll0 = logit_fit(Z[controls].values.astype(float), yb, Z["trade_date"], controls)
+    # 3) 묶음별 예측 성능 (로지스틱, 시간 순서 5분할 평균 ROC-AUC)
+    print(f"\n=== 3) 변수 묶음별 예측 성능 (통제변수 + 묶음, 로지스틱, 시간 순서 {N_SPLITS}분할 평균 ROC-AUC) ===")
+    dates = np.array(sorted(df["trade_date"].unique()))
+    splits = [(df["trade_date"].isin(dates[a]), df["trade_date"].isin(dates[b]))
+              for a, b in TimeSeriesSplit(n_splits=N_SPLITS).split(dates)]
+    def cv_auc(cols):
+        out = []
+        for tr, te in splits:
+            m = classifiers()["로지스틱"]().fit(df.loc[tr, cols].values.astype(float), df.loc[tr, "buy"].values)
+            out.append(auc(df.loc[te, "buy"].values, m.predict_proba(df.loc[te, cols].values.astype(float))[:, 1]))
+        return float(np.mean(out))
+    base = cv_auc(controls)
+    print(f"  {'통제변수만 (M0)':<18} ROC-AUC {base:.3f}")
+    rows.append({"분석": "3) 묶음별 AUC", "y": "buy", "변수": "통제변수만 (M0)", "계수": base})
     for label, grp in [("FinBert만 (fb_net)", fb), ("KOTE 감정만", kote), ("심리 전부", sent), ("전부 (모델 A)", pre)]:
         if not grp:
             continue
-        cols = controls + grp
-        _, ll = logit_fit(Z[cols].values.astype(float), yb, Z["trade_date"], cols)
-        stat = 2 * (ll - ll0)
-        p = stats.chi2.sf(stat, len(grp))
-        rows.append({"분석": "3) 우도비", "y": "buy", "변수": label, "계수": stat, "p값": p})
-        print(f"  {label:<18} LR={stat:6.2f}, 자유도 {len(grp)}, p={p:.4f} {stars(p)}")
+        a = cv_auc(controls + grp)
+        rows.append({"분석": "3) 묶음별 AUC", "y": "buy", "변수": label, "계수": a})
+        print(f"  {label:<18} ROC-AUC {a:.3f}  (M0 대비 {a - base:+.3f})")
 
-    # 4) 보조 y
+    # 4) 추가 분석용 종속변수
     for yname in ["net_ratio", "buy_intensity"]:
         if yname not in Z.columns:
             continue
-        print(f"\n=== 4) 보조 y = {yname} (OLS, 1표준편차당 {yname} 변화) ===")
+        print(f"\n=== 4) 추가 분석용 종속변수 = {yname} (OLS, 1표준편차당 {yname} 변화) ===")
         cols = controls + pre
         t, r2 = ols_fit(Z[cols].values.astype(float), Z[yname].values.astype(float), Z["trade_date"], cols)
         print(f"  R² = {r2:.3f}   ({yname} 평균 {Z[yname].mean():+.3f}, 표준편차 {Z[yname].std():.3f})")
         for c in pre:
             r = t[t["변수"] == c].iloc[0]
-            rows.append({"분석": "4) 보조 y", "y": yname, **r.to_dict()})
+            rows.append({"분석": "4) 추가 분석용 종속변수", "y": yname, **r.to_dict()})
             print(f"  {c:<22} {fmt(r, unit='')}")
 
     # 5) 회사별
-    print("\n=== 5) 회사별 모델 A (개인이 살 확률 변화) ===")
+    print("\n=== 5) 회사별 모델 A (순매수 확률 변화) ===")
     res = {}
     for comp, g in df.groupby("company"):
         t = fit_A(g, pre, [c for c in controls if c != "is_hynix"])
@@ -149,7 +159,7 @@ def main():
                 r = t[t["변수"] == c].iloc[0]
                 res[comp][c] = fmt(r)
                 rows.append({"분석": "5) 회사별", "y": "buy", **r.to_dict(), "변수": f"{comp}: {c}"})
-        print(f"  {comp}: {len(g)}행, 개인이 산 날 {g['buy'].mean():.1%}")
+        print(f"  {comp}: {len(g)}행, 순매수일 {g['buy'].mean():.1%}")
     print(pd.DataFrame(res).fillna("").to_string())
 
     # 6) 기사가 충분한 날만 (기사 수는 원값 기준)
@@ -168,20 +178,26 @@ def main():
         print(f"  {label} (기사 {k:.0f}건 초과, {len(g)}행): " + " | ".join(out))
 
     # 7) 조건 바꾸기
-    print("\n=== 7) 조건을 바꿔 모델 A 다시 추정 (개인이 살 확률 변화, 1표준편차당) ===")
-    checks = {"주 분석": (df, (), None)}
+    print("\n=== 7) 조건을 바꿔 모델 A 다시 추정 (순매수 확률 변화, 1표준편차당) ===")
+    checks = {"기본 설정": (df, (), None)}
     checks["기사 수 원값"] = (prepare(raw, log_news=False), (), None)
     w = df.copy()
     for c in ["exret_lag1", "kospi_ret_lag1"]:
         lo, hi = w[c].quantile([.01, .99])
         w[c] = w[c].clip(lo, hi)
     checks["수익률 윈저화"] = (w, (), None)
-    checks["7월 제외"] = (df[~df["trade_date"].astype(str).str.startswith("2026-07")], (), None)
+    td = df["trade_date"].astype(str)
+    shock = (td >= "2026-07-01") & (td <= "2026-08-03")                # 7/31 급등의 전일 수익률이 08-03 행에 들어가므로 08-03까지 제외
+    checks["급등락 기간 제외"] = (df[~shock], (), None)
     m = df.copy()
     month = pd.to_datetime(m["trade_date"]).dt.to_period("M").astype(str)
     md = pd.get_dummies(month, prefix="m", drop_first=True).astype(int)
     m = pd.concat([m, md], axis=1)
     checks["월 더미"] = (m, tuple(md.columns), None)
+    di = df[df["intra_has_news"] == 1]                             # 장중 기사가 없는 날은 이 분석에서만 제외
+    intra = [c for c in news_cols(di, "intra") if not c.endswith("has_news")]
+    print(f"  장중 뉴스 통제: 장중 기사가 없는 {len(df) - len(di)}행 제외 -> {len(di)}행")
+    checks["장중 뉴스 통제"] = (di, tuple(intra), None)
     checks["날짜 군집 SE"] = (df, (), 0)
     table = {}
     for label, (d, extra, lags) in checks.items():
