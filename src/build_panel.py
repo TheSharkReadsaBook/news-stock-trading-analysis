@@ -1,6 +1,6 @@
 """
 build_panel.py
-기사 점수(news_scores.csv) + 개인 매매(y_individual.csv) + 주가(prices.csv)를
+기사 점수(news_scores.csv) + 투자자별 거래실적(krx_investor_trading.csv) + 주가(krx_prices.csv)를
 '회사 x 거래일' 한 줄로 합친다.
 
   모델 A용 장 전 뉴스  : (전 거래일 15:30, 당일 09:00]   예) 월요일 = 금 15:30 ~ 월 09:00
@@ -8,19 +8,26 @@ build_panel.py
   y                   : 당일 개인순매수 > 0 이면 1 (샀다), 아니면 0 (팔았다)
   통제변수            : 전일 수익률, 전일 코스피 수익률, 전일 개인 매수 여부, 전일 net_ratio, 회사, 요일
 
-준비 (모두 data/processed 폴더에)
-  news_scores.csv   <- embed_news.py
-  y_individual.csv  <- fetch_individual.py
-  prices.csv        <- fetch_prices.py
+준비
+  data/crawl/news_scores.csv        <- embed_news.py   기사별 점수
+  data/raw/krx_investor_trading.csv <- fetch_krx.py  투자자별 매수·매도·순매수 금액 (원, 받은 그대로)
+  data/raw/krx_prices.csv           <- fetch_krx.py  종가, 거래량, 시장(KODEX 200) 종가 (받은 그대로)
+
+파생변수는 모두 여기서 만든다
+  y      : buy, net_ratio, buy_intensity
+  X      : pre_* (장 전 뉴스), intra_* (장중 뉴스)
+  통제   : buy_lag1, net_ratio_lag1, ret_lag1, kospi_ret_lag1, is_hynix, dow_*
 
 실행
   python src/build_panel.py
 
 결과
   data/processed/panel.csv          : 분석용 표 (회사 x 거래일)
+  data/processed/panel_columns.csv  : panel.csv 컬럼 설명 (구분, 뜻, 계산식)
   data/processed/news_assigned.csv  : 기사마다 어느 거래일·어느 시간대(장전/장중/장중-시황제외)에 배정됐는지 (확인용)
 """
 
+import html
 import re
 import sys
 from pathlib import Path
@@ -28,7 +35,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from paths import PROC
+from paths import CRAWL, PROC, RAW
 OUT = PROC
 OPEN, CLOSE = "09:00", "15:30"
 
@@ -45,8 +52,7 @@ KOTE_GROUPS = {"긍정감정": ["기대감", "안심/신뢰"],
 MARKET_REPORT = r"특징주|급등|급락|강세|약세|상승세|하락세|상승 마감|하락 마감|장중|마감|순매수|순매도|주가|시총|신고가|신저가|[0-9.]+%\s*(?:↑|↓|상승|하락|올라|내려)"
 
 # 뉴스 없는 날 처리: "zero" = 감성 0 + has_news 표시 / "drop" = 그날 제외 (미정)
-#NO_NEWS = "zero"
-NO_NEWS = "drop"
+NO_NEWS = "zero"
 
 
 # ---------------------------------------------------------------- CSV 칸 맞추기 (embed_news.py 와 같은 함수)
@@ -161,15 +167,66 @@ def companies(title, title2=""):
 
 
 # ---------------------------------------------------------------- 실행
+def describe_columns(cols):
+    """panel.csv 컬럼 설명표"""
+    fixed = {
+        "company": ("식별", "종목", ""),
+        "trade_date": ("식별", "거래일", ""),
+        "buy": ("y (주)", "개인이 순매수했으면 1, 아니면 0", "개인순매수 > 0"),
+        "net_ratio": ("y (보조)", "개인 거래가 사는 쪽으로 기운 정도 (-1~+1)", "(개인매수 - 개인매도) / (개인매수 + 개인매도)"),
+        "buy_intensity": ("y (강건성)", "그날 산 돈 중 개인 비중 (0~1)", "개인매수 / 전체매수"),
+        "buy_lag1": ("통제", "전 거래일 buy", ""),
+        "net_ratio_lag1": ("통제", "전 거래일 net_ratio", ""),
+        "ret_lag1": ("통제", "전 거래일 종목 수익률(%)", "종가 / 그 전날 종가 - 1"),
+        "kospi_ret_lag1": ("통제", "전 거래일 시장 수익률(%)", "KODEX 200 종가 기준"),
+        "is_hynix": ("통제", "SK하이닉스이면 1", ""),
+    }
+    feat = {"fb_net": ("금융 감성: 긍정 확률 - 부정 확률 (KR-FinBert-SC)", "기사별 값의 평균"),
+            "n_news": ("기사 수", ""), "has_news": ("기사가 1건 이상이면 1", "")}
+    rows = []
+    for c in cols:
+        if c in fixed:
+            g, m, f = fixed[c]
+        elif c.startswith("dow_"):
+            g, m, f = "통제", f"요일 더미 ({c[4:]}, 금요일 기준)", ""
+        elif c.startswith(("pre_", "intra_")):
+            tag, name = c.split("_", 1)
+            g = "X 장 전 뉴스" if tag == "pre" else "X 장중 뉴스"
+            if name in feat:
+                m, f = feat[name]
+            elif name.startswith("kote_"):
+                k = name[5:]
+                members = KOTE_GROUPS.get(k)
+                m = f"KOTE {k} 점수" + (f" ({' + '.join(members)} 평균)" if members else "")
+                f = "기사별 값의 평균"
+            else:
+                m, f = name, ""
+        else:
+            g, m, f = "", c, ""
+        rows.append({"컬럼": c, "구분": g, "뜻": m, "계산": f})
+    return pd.DataFrame(rows)
+
+
 def main():
-    for f in ["news_scores.csv", "y_individual.csv", "prices.csv"]:
-        if not (OUT / f).exists():
-            sys.exit(f"[오류] data/processed/{f} 가 없습니다. 파일 맨 위 '준비' 참고.")
-    repair_csv(OUT / "news_scores.csv")        # 칸 수가 어긋난 줄이 있으면 먼저 고침
-    news = pd.read_csv(OUT / "news_scores.csv", dtype={"date_raw": str, "pub_time": str})
-    news = news[news.get("상태", "성공") == "성공"].copy()
-    y = pd.read_csv(OUT / "y_individual.csv")
-    px = pd.read_csv(OUT / "prices.csv")
+    # KRX 원자료는 data/raw. 예전 위치·이름(data/processed/y_individual.csv, prices.csv)도 읽음
+    def find(new, old):
+        for p in (RAW / new, OUT / new, OUT / old):
+            if p.exists():
+                if p.name == old or p.parent != RAW:
+                    print(f"  [알림] {p} 를 읽습니다. python src/fetch_krx.py 를 다시 돌리면 data/raw/{new} 로 저장됩니다.")
+                return p
+        sys.exit(f"[오류] data/raw/{new} 가 없습니다. 먼저 python src/fetch_krx.py")
+    if not (CRAWL / "news_scores.csv").exists():
+        sys.exit("[오류] data/crawl/news_scores.csv 가 없습니다. 먼저 python src/embed_news.py")
+    TRADING = find("krx_investor_trading.csv", "y_individual.csv")
+    PRICES = find("krx_prices.csv", "prices.csv")
+    repair_csv(CRAWL / "news_scores.csv")
+    news = pd.read_csv(CRAWL / "news_scores.csv", dtype={"date_raw": str, "pub_time": str})
+    for c in ("title", "title_gdelt"):                     # &hellip; &middot; 같은 HTML 코드를 글자로 (… ·)
+        if c in news.columns:
+            news[c] = news[c].fillna("").astype(str).map(html.unescape)
+    y = pd.read_csv(TRADING)
+    px = pd.read_csv(PRICES)
     print(f"기사 {len(news):,}건, y {len(y):,}행, 주가 {len(px):,}행")
 
     # 1) 기사 시각 (한국시간)
@@ -177,6 +234,12 @@ def main():
     pub_col = news["pub_time"] if "pub_time" in news.columns else pd.Series("", index=news.index)
     tz, _ = choose_pubts_tz(pub_col, seen)
     pub = parse_ts(pub_col, tz) if tz else pd.Series(pd.NaT, index=news.index, dtype="datetime64[ns, Asia/Seoul]")
+    # 발행 시각이 정확히 00:00:00 이면 '날짜만 있고 시각은 없는' 값으로 보고 쓰지 않는다
+    # (그대로 쓰면 낮에 나온 기사도 전부 자정 = 장 전으로 잘못 배정됨)
+    midnight = pub.notna() & (pub.dt.hour == 0) & (pub.dt.minute == 0) & (pub.dt.second == 0)
+    if midnight.any():
+        print(f"  발행 시각이 00:00:00 인 {midnight.sum()}건은 시각 정보가 없는 것으로 보고 GDELT 발견 시각을 씁니다.")
+        pub[midnight] = pd.NaT
     news["ts"] = pub.fillna(seen)
     news["ts_source"] = np.where(pub.notna(), "pubts", "DATE")
     print(f"  시각 출처: {news['ts_source'].value_counts().to_dict()}")
@@ -221,15 +284,21 @@ def main():
         a[f"{tag}_n_news"] = g.size()
         agg[tag] = a
 
-    # 4) y + 통제변수
+    # 4) 파생변수: y (원자료 금액으로 계산)
     y = y.sort_values(["company", "date"]).copy()
-    y["buy"] = (y["개인순매수"] > 0).astype(int)
+    y["buy"] = (y["개인순매수"] > 0).astype(int)                                       # 주 y
+    y["net_ratio"] = (y["개인매수"] - y["개인매도"]) / (y["개인매수"] + y["개인매도"])  # 보조 y
+    y["buy_intensity"] = y["개인매수"] / y["전체매수"]                                  # 강건성 y
+    #    통제변수: 전 거래일 값
     y["buy_lag1"] = y.groupby("company")["buy"].shift(1)
     y["net_ratio_lag1"] = y.groupby("company")["net_ratio"].shift(1)
     px = px.sort_values(["company", "date"]).copy()
+    px["ret"] = px.groupby("company")["close"].pct_change() * 100                        # 종목 일별 수익률(%)
+    px["kospi_ret"] = px.groupby("company")["kospi_close"].pct_change() * 100            # 시장 일별 수익률(%)
     px["ret_lag1"] = px.groupby("company")["ret"].shift(1)
     px["kospi_ret_lag1"] = px.groupby("company")["kospi_ret"].shift(1)
-    panel = y.merge(px[["company", "date", "ret_lag1", "kospi_ret_lag1"]], on=["company", "date"], how="left")
+    panel = y[["company", "date", "buy", "net_ratio", "buy_intensity", "buy_lag1", "net_ratio_lag1"]].merge(
+        px[["company", "date", "ret_lag1", "kospi_ret_lag1"]], on=["company", "date"], how="left")
     panel = panel.rename(columns={"date": "trade_date"})
     for tag in ["pre", "intra"]:
         panel = panel.merge(agg[tag].reset_index(), on=["company", "trade_date"], how="left")
@@ -260,8 +329,15 @@ def main():
     if panel["pre_has_news"].mean() < 0.3:
         print("  [주의] 장 전 뉴스가 있는 날이 30% 미만입니다. 대부분의 날이 '뉴스 없음'이라 모델 결과에 의미가 약합니다.\n"
               "         기사를 더 수집하거나, 'python src/build_panel.py --news-period' 로 기사가 있는 기간만 분석하세요.")
+    # 컬럼 순서: 식별 -> y -> 장 전 뉴스 -> 장중 뉴스 -> 통제변수
+    pre_c = [c for c in panel.columns if c.startswith("pre_")]
+    intra_c = [c for c in panel.columns if c.startswith("intra_")]
+    ctrl_c = ["buy_lag1", "net_ratio_lag1", "ret_lag1", "kospi_ret_lag1", "is_hynix", "dow_mon", "dow_tue", "dow_wed", "dow_thu"]
+    order = ["company", "trade_date", "buy", "net_ratio", "buy_intensity"] + pre_c + intra_c + ctrl_c
+    panel = panel[order]
     panel.to_csv(OUT / "panel.csv", index=False, encoding="utf-8-sig")
-    print(f"저장: {OUT / 'panel.csv'}, {OUT / 'news_assigned.csv'}")
+    describe_columns(order).to_csv(OUT / "panel_columns.csv", index=False, encoding="utf-8-sig")
+    print(f"저장: {OUT / 'panel.csv'}, {OUT / 'panel_columns.csv'}, {OUT / 'news_assigned.csv'}")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ news_body_stats.py
   1) GDELT에 딱 1번 요청해서 삼성전자/SK하이닉스 기사 목록을 받는다 (브라우저 링크와 같은 요청)
   2) 제목에 회사 이름이 있는 기사만 남긴다
   3) 언론사마다 이용약관을 자동으로 찾아 읽고 (허용/금지/확인불가 + 근거 문장),
-     그걸 화면에 보여준 뒤 사용자가 y/n으로 최종 결정한다. 답은 data/processed/terms_decisions.csv에 쌓인다.
+     그걸 화면에 보여준 뒤 사용자가 y/n으로 최종 결정한다. 답은 data/crawl/terms_decisions.csv에 쌓인다.
   4) 남은 언론사 기사 N개(기본 10개)를 고르고, 각 URL이 robots.txt로 허용되는지 확인한다 (거부면 건너뜀)
   5) 요청 사이마다 SLEEP_SEC초 쉰다
   6) 본문은 메모리에서 숫자로 바꾼 뒤 바로 버린다. 파일에는 본문이 저장되지 않는다.
@@ -19,9 +19,9 @@ news_body_stats.py
   python src/news_body_stats.py 30     <- 30개
 
 결과
-  data/processed/terms_decisions.csv : 언론사별 약관 자동판정, 근거 문장, 내가 답한 y/n, 확인 일시
+  data/crawl/terms_decisions.csv : 언론사별 약관 자동판정, 근거 문장, 내가 답한 y/n, 확인 일시
                                (한 번 답한 언론사는 다시 안 물어봄. 바꾸려면 그 줄을 지우면 됨)
-  data/processed/news_stats.csv  : 날짜, 제목, 언론사, URL, 숫자들 (본문 없음)
+  data/crawl/news_stats.csv  : 날짜, 제목, 언론사, URL, 숫자들 (본문 없음)
 """
 
 import json
@@ -49,7 +49,7 @@ SLEEP_SEC = 5                         # 기사 사이 쉬는 시간 (초). 테�
 #   - 금지 문장이 있음            -> 그 언론사는 건너뜀
 #   - 약관 페이지를 못 찾거나 못 읽음 -> 확인 불가이므로 역시 건너뜀 (안전한 쪽)
 #   - 약관을 읽었고 금지 문장이 없음  -> 사용
-#   결과는 data/processed/terms_check.csv 에 남는다 (어떤 문장 때문에 막았는지 포함).
+#   결과는 data/crawl/terms_check.csv 에 남는다 (어떤 문장 때문에 막았는지 포함).
 # 자동 검사가 틀렸다고 직접 확인한 경우에만 아래 두 목록을 쓴다.
 MANUAL_ALLOW = []      # 약관을 직접 읽고 괜찮다고 확인한 도메인
 MANUAL_BLOCK = []      # 직접 읽고 금지라고 확인한 도메인
@@ -68,8 +68,8 @@ if "@" not in CONTACT_EMAIL:
              "  PowerShell:  $env:CONTACT_EMAIL=\"내이메일@학교.ac.kr\"  로 설정한 뒤 다시 실행하세요.\n"
              "  (언론사가 문제를 느끼면 연락할 수 있게 밝혀 두는 것이 선의의 수집 표시입니다)")
 UA = f"Mozilla/5.0 (capstone research bot; contact: {CONTACT_EMAIL})"
-from paths import RAW, PROC
-OUT = PROC / "news_stats.csv"
+from paths import RAW, CRAWL
+OUT = CRAWL / "news_stats.csv"
 
 # 세고 싶은 단어 (원하는 대로 바꿔도 됨)
 KEYWORDS = ["HBM", "D램", "낸드", "파운드리", "반도체", "실적", "영업이익", "주가", "엔비디아", "AI", "수출", "중국"]
@@ -224,7 +224,7 @@ def check_terms(domain):
 
 
 # ---------------------------------------------------------------- 2-2) 사람이 최종 확인 (y/n)
-DECISIONS = PROC / "terms_decisions.csv"   # 한 번 답한 언론사는 다음 실행 때 다시 안 물어봄
+DECISIONS = CRAWL / "terms_decisions.csv"   # 한 번 답한 언론사는 다음 실행 때 다시 안 물어봄
 
 
 def load_decisions():

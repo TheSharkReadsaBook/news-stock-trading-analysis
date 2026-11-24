@@ -21,9 +21,9 @@ embed_news.py
   python src/embed_news.py --input gdelt_list.csv  <- 다른 URL 목록 (url 열만 있으면 됨)
 
 결과 (이어서 실행하면 이미 한 URL은 건너뜀)
-  data/processed/news_scores.csv     : URL, 날짜, 언론사, 제목, 상태, FinBert 확률, KOTE 감정 44개
-  data/processed/news_kfdeberta.csv  : URL + KF-DeBERTa 768차원
-  data/processed/news_log.csv        : 건너뛴 기사와 이유 (robots 거부, 제목에 회사 없음, 본문 못 찾음 등)
+  data/crawl/news_scores.csv     : URL, 날짜, 언론사, 제목, 상태, FinBert 확률, KOTE 감정 44개
+  data/crawl/news_kfdeberta.csv  : URL + KF-DeBERTa 768차원
+  data/crawl/news_log.csv        : 건너뛴 기사와 이유 (robots 거부, 제목에 회사 없음, 본문 못 찾음 등)
 """
 
 import argparse
@@ -51,10 +51,10 @@ MAX_SENT = 40            # 기사당 최대 문장 수 (너무 긴 기사는 앞
 MIN_SENT_LEN = 10        # 이보다 짧은 문장은 버림
 MAX_TOKENS = 256         # 문장 1개 최대 토큰
 BATCH = 16
-from paths import RAW, PROC
-SCORES = PROC / "news_scores.csv"
-LOG = PROC / "news_log.csv"          # 건너뛴 기사 기록 (URL, 상태)
-EMB = PROC / "news_kfdeberta.csv"
+from paths import RAW, CRAWL
+SCORES = CRAWL / "news_scores.csv"
+LOG = CRAWL / "news_log.csv"          # 건너뛴 기사 기록 (URL, 상태)
+EMB = CRAWL / "news_kfdeberta.csv"
 
 # 약관 자동판정 처리 (묻지 않음)
 #   '금지'     -> 항상 제외

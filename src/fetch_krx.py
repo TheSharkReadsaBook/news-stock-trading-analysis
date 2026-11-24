@@ -13,17 +13,13 @@ fetch_krx.py
 실행
   python src/fetch_krx.py                       <- 2025-10-01 ~ 오늘 (전날 값 계산용으로 한 달 앞부터)
   python src/fetch_krx.py 20251001 20261120     <- 기간 지정
-  python src/fetch_krx.py --only y              <- 개인 매매만
+  python src/fetch_krx.py --only trading        <- 투자자별 거래실적만
   python src/fetch_krx.py --only prices         <- 주가만
 
-결과 (파일 이름·컬럼은 예전과 같음)
-  data/processed/y_individual.csv  : company, date, 개인매수, 개인매도, 개인순매수, 전체매수,
-                             외국인순매수, 기관순매수, 기타법인순매수, net_ratio, buy_intensity
-  data/raw/investor_raw.csv  : 날짜 x 회사 x (매수/매도/순매수) x 투자자별 금액(원) 원자료 (확인용)
-  data/processed/prices.csv        : company, date, close, volume, ret(%), kospi_close, kospi_ret(%)
-
-  net_ratio     = (개인매수 - 개인매도) / (개인매수 + 개인매도)   -1 ~ +1
-  buy_intensity =  개인매수 / 전체매수                           0 ~ 1
+결과 (KRX에서 받은 값 그대로만 저장. 비율·수익률 같은 파생변수는 build_panel.py 에서 만든다)
+  data/raw/krx_investor_trading.csv : company, date, 개인매수, 개인매도, 개인순매수, 전체매수,
+                                            외국인순매수, 기관순매수, 기타법인순매수   (단위 원)
+  data/raw/krx_prices.csv           : company, date, close, volume, kospi_close
 """
 
 import argparse
@@ -37,7 +33,7 @@ TICKERS = {"삼성전자": "005930", "SK하이닉스": "000660"}
 KINDS = {"매수": "매수", "매도": "매도", "순매수": None}      # pykrx on= 값 (None = 기본 = 순매수)
 KOSPI = "1001"
 MARKET_ETF = "069500"                                         # KODEX 200 (코스피 지수 대용)
-from paths import RAW, PROC
+from paths import RAW
 SLEEP = 1.0                                                   # KRX 사이트 부담 줄이기
 
 
@@ -69,8 +65,8 @@ def fetch_trading(stock, ticker, on, start, end):
 
 
 def get_individual(stock, start, end):
-    print("\n[1/2] 투자자별 거래실적 (y)")
-    raw, ys = [], []
+    print("\n[1/2] 투자자별 거래실적")
+    ys = []
     for name, tk in TICKERS.items():
         got = {}
         for kind, on in KINDS.items():
@@ -80,9 +76,6 @@ def get_individual(stock, start, end):
                 sys.exit("\n[멈춤] 데이터가 비었습니다. KRX 로그인이 필요할 수 있습니다.\n"
                          "  data.krx.co.kr 회원가입 후 환경변수 KRX_ID, KRX_PW 를 설정하고 다시 실행하세요.")
             got[kind] = df
-            r = df.reset_index().melt(id_vars="date", var_name="투자자", value_name="금액")
-            r["company"], r["구분"] = name, kind
-            raw.append(r)
 
         if not {"개인", "전체"} <= set(got["매수"].columns):
             sys.exit(f"[멈춤] '개인' 또는 '전체' 칸이 없습니다: {list(got['매수'].columns)}")
@@ -95,23 +88,19 @@ def get_individual(stock, start, end):
         for col, new in [("외국인합계", "외국인순매수"), ("기관합계", "기관순매수"), ("기타법인", "기타법인순매수")]:
             if col in got["순매수"].columns:
                 y[new] = got["순매수"][col]
-        y["net_ratio"] = (y["개인매수"] - y["개인매도"]) / (y["개인매수"] + y["개인매도"])
-        y["buy_intensity"] = y["개인매수"] / y["전체매수"]
 
         bad = ((y["개인매수"] - y["개인매도"] - y["개인순매수"]).abs() > 1).sum()
         print(f"  검산(개인 매수-매도 = 순매수) 불일치: {bad}일 / {len(y)}일")
         y.insert(0, "company", name)
         ys.append(y.reset_index())
 
-    pd.concat(raw).to_csv(RAW / "investor_raw.csv", index=False, encoding="utf-8-sig")
     yy = pd.concat(ys, ignore_index=True)
     yy["date"] = yy["date"].dt.strftime("%Y-%m-%d")
     yy = yy[["company", "date"] + [c for c in yy.columns if c not in ("company", "date")]]
-    yy.to_csv(PROC / "y_individual.csv", index=False, encoding="utf-8-sig")
-    print(f"  저장: {RAW / 'investor_raw.csv'}, {PROC / 'y_individual.csv'}")
-    print(yy.groupby("company")[["net_ratio", "buy_intensity"]].describe().T.round(3).to_string())
-    if (yy["buy_intensity"] > 1).any() or (yy["buy_intensity"] < 0).any():
-        print("  [주의] 매수 강도가 0~1 범위를 벗어난 날이 있습니다. '전체' 칸 의미를 확인하세요.")
+    yy.to_csv(RAW / "krx_investor_trading.csv", index=False, encoding="utf-8-sig")
+    print(f"  저장: {RAW / 'krx_investor_trading.csv'}")
+    if (yy["개인매수"] > yy["전체매수"]).any():
+        print("  [주의] 개인매수가 전체매수보다 큰 날이 있습니다. '전체' 칸 의미를 확인하세요.")
 
 
 # ================================================================ 2) 주가 -> 통제변수
@@ -140,7 +129,6 @@ def get_prices(stock, start, end):
     print("\n[2/2] 주가 (통제변수)")
     k, source = get_market_index(stock, start, end)
     k = k[["종가"]].rename(columns={"종가": "kospi_close"})
-    k["kospi_ret"] = k["kospi_close"].pct_change() * 100
     print(f"  시장 지표: {source}, {len(k)}일")
 
     rows = []
@@ -150,7 +138,6 @@ def get_prices(stock, start, end):
         if p is None or p.empty:
             sys.exit(f"[멈춤] {name} 주가가 비었습니다.")
         p = p[["종가", "거래량"]].rename(columns={"종가": "close", "거래량": "volume"})
-        p["ret"] = p["close"].pct_change() * 100
         p = p.join(k, how="left")
         p.insert(0, "company", name)
         rows.append(p)
@@ -161,8 +148,8 @@ def get_prices(stock, start, end):
     df.index.name = "date"
     df = df.reset_index()
     df["date"] = df["date"].dt.strftime("%Y-%m-%d")
-    df.to_csv(PROC / "prices.csv", index=False, encoding="utf-8-sig")
-    print(f"  저장: {PROC / 'prices.csv'}")
+    df.to_csv(RAW / "krx_prices.csv", index=False, encoding="utf-8-sig")
+    print(f"  저장: {RAW / 'krx_prices.csv'}")
 
 
 # ================================================================ 실행
@@ -170,7 +157,7 @@ def main():
     ap = argparse.ArgumentParser(description="KRX 개인 매매(y)와 주가(통제변수) 수집")
     ap.add_argument("start", nargs="?", default="20251001", help="시작일 YYYYMMDD")
     ap.add_argument("end", nargs="?", default=pd.Timestamp.today().strftime("%Y%m%d"), help="종료일 YYYYMMDD")
-    ap.add_argument("--only", choices=["y", "prices"], help="하나만 받기")
+    ap.add_argument("--only", choices=["trading", "prices", "y"], help="하나만 받기: trading(투자자별 거래실적) 또는 prices(주가)")
     args = ap.parse_args()
 
     try:
@@ -179,7 +166,7 @@ def main():
         sys.exit("pip install pykrx 를 먼저 하세요.")
 
     print(f"기간: {args.start} ~ {args.end}")
-    if args.only in (None, "y"):
+    if args.only in (None, "trading", "y"):
         get_individual(stock, args.start, args.end)
     if args.only in (None, "prices"):
         get_prices(stock, args.start, args.end)

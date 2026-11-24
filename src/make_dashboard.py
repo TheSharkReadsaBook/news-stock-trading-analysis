@@ -12,7 +12,7 @@ data/processed, results 폴더의 분석 결과로 웹 대시보드(HTML 파일 
 준비 (있는 것만 씀. panel.csv 는 꼭 필요)
   data/processed/panel.csv          <- build_panel.py
   data/processed/news_assigned.csv  <- build_panel.py
-  data/processed/news_scores.csv    <- embed_news.py
+  data/crawl/news_scores.csv        <- embed_news.py
   results/model_coef.csv, results/model_compare.csv  <- model_ab.py
 
 실행
@@ -28,13 +28,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from paths import PROC, RES
+from paths import CRAWL, PROC, RES
 HTML = RES / "dashboard.html"
 WATCH_SEC = 300
 
 
 def read(name, **kw):
-    p = PROC / name if (PROC / name).exists() else RES / name     # 가공본은 data/processed, 모델 결과는 results
+    p = next((d / name for d in (PROC, CRAWL, RES) if (d / name).exists()), RES / name)   # 분석표 / 크롤링 결과 / 모델 결과
     return pd.read_csv(p, **kw) if p.exists() else None
 
 
