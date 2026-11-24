@@ -19,7 +19,7 @@ model_ab.py
   data/processed/panel.csv  (build_panel.py 결과)
 
 실행
-  python src/model_ab.py
+  python src/analysis/model_ab.py
 
 결과
   results/model_coef.csv     : 모델별 계수, 표준오차, p값, 확률 변화(%p)
@@ -36,6 +36,9 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, brier_score_loss, roc_auc_score
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import PROC, RES
 OUT = RES
 TRAIN_SHARE = 0.75
@@ -86,7 +89,7 @@ def stars(p):
 def main():
     f = PROC / "panel.csv"
     if not f.exists():
-        sys.exit("data/processed/panel.csv 가 없습니다. 먼저 python src/build_panel.py")
+        sys.exit("data/processed/panel.csv 가 없습니다. 먼저 python src/features/build_panel.py")
     df = pd.read_csv(f).sort_values(["trade_date", "company"]).reset_index(drop=True)
     pre, intra = news_cols(df, "pre"), news_cols(df, "intra")
     # 값이 하나뿐인 변수(예: 매일 기사가 있어 has_news 가 전부 1)는 상수항과 겹쳐 계산이 안 되므로 뺀다
@@ -104,7 +107,7 @@ def main():
     if len(df) < max(60, 3 * n_vars) or df["trade_date"].nunique() < 30:
         sys.exit(f"\n[멈춤] 분석할 행이 {len(df)}개(거래일 {df['trade_date'].nunique()}일)뿐입니다. 변수 {n_vars}개짜리 모델을 돌리기에 너무 적습니다.\n"
                  f"  최소 거래일 30일 이상, 행 {max(60, 3 * n_vars)}개 이상이 필요합니다. 기사를 더 긴 기간 수집한 뒤 다시 실행하세요.\n"
-                 "  (대시보드는 모델 없이도 만들 수 있습니다: python src/make_dashboard.py)")
+                 "  (대시보드는 모델 없이도 만들 수 있습니다: python src/dashboard/make_dashboard.py)")
 
     # 뉴스 변수는 표준화 -> 계수가 '1표준편차당'
     std_cols = [c for c in pre + intra if not c.endswith("has_news")]

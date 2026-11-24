@@ -16,8 +16,8 @@ data/processed, results 폴더의 분석 결과로 웹 대시보드(HTML 파일 
   results/model_coef.csv, results/model_compare.csv  <- model_ab.py
 
 실행
-  python src/make_dashboard.py            -> results/dashboard.html  (더블클릭으로 열기)
-  python src/make_dashboard.py --watch    -> 5분마다 다시 만듦 (수집 중에 켜두기). 브라우저도 5분마다 새로고침
+  python src/dashboard/make_dashboard.py            -> results/dashboard.html  (더블클릭으로 열기)
+  python src/dashboard/make_dashboard.py --watch    -> 5분마다 다시 만듦 (수집 중에 켜두기). 브라우저도 5분마다 새로고침
 """
 
 import json
@@ -28,6 +28,9 @@ from pathlib import Path
 
 import pandas as pd
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import CRAWL, PROC, RES
 HTML = RES / "dashboard.html"
 WATCH_SEC = 300
@@ -41,7 +44,7 @@ def read(name, **kw):
 def build():
     panel = read("panel.csv")
     if panel is None:
-        sys.exit("data/processed/panel.csv 가 없습니다. 먼저 python src/build_panel.py")
+        sys.exit("data/processed/panel.csv 가 없습니다. 먼저 python src/features/build_panel.py")
     panel = panel.sort_values(["company", "trade_date"])
     kote_cols = [c for c in panel.columns if c.startswith("pre_kote_")]
 

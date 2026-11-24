@@ -16,9 +16,9 @@ embed_news.py
   처음 실행 때 모델 3개(합계 약 1~2GB)를 자동으로 내려받는다.
 
 실행
-  python src/embed_news.py                         <- data/raw 의 최신 bq-results-*.json 에서 성공 10건까지 (테스트)
-  python src/embed_news.py --n 200                 <- 200건
-  python src/embed_news.py --input gdelt_list.csv  <- 다른 URL 목록 (url 열만 있으면 됨)
+  python src/collect/embed_news.py                         <- data/raw 의 최신 bq-results-*.json 에서 성공 10건까지 (테스트)
+  python src/collect/embed_news.py --n 200                 <- 200건
+  python src/collect/embed_news.py --input gdelt_list.csv  <- 다른 URL 목록 (url 열만 있으면 됨)
 
 결과 (이어서 실행하면 이미 한 URL은 건너뜀)
   data/crawl/news_scores.csv     : URL, 날짜, 언론사, 제목, 상태, FinBert 확률, KOTE 감정 44개
@@ -51,6 +51,9 @@ MAX_SENT = 40            # 기사당 최대 문장 수 (너무 긴 기사는 앞
 MIN_SENT_LEN = 10        # 이보다 짧은 문장은 버림
 MAX_TOKENS = 256         # 문장 1개 최대 토큰
 BATCH = 16
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import RAW, CRAWL
 SCORES = CRAWL / "news_scores.csv"
 LOG = CRAWL / "news_log.csv"          # 건너뛴 기사 기록 (URL, 상태)

@@ -4,6 +4,10 @@ paths.py
 
 capstone/
 ├─ src/              코드 (이 파일이 있는 곳)
+│   ├─ collect/      ① 수집: embed_news, news_body_stats, fetch_krx, count_plan
+│   ├─ features/     ② 분석표 만들기: build_panel
+│   ├─ analysis/     ③ 분석: model_ab, robust_checks, explain_pos
+│   └─ dashboard/    ④ 대시보드: make_dashboard
 ├─ data/raw/         받은 그대로 (bq-results-*.json, krx_investor_trading.csv, krx_prices.csv)
 ├─ data/crawl/       기사 크롤링 결과 (news_scores.csv, news_kfdeberta.csv, news_log.csv, terms_decisions.csv)
 ├─ data/processed/   분석용으로 만든 표 (panel.csv, panel_columns.csv, news_assigned.csv)

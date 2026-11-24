@@ -15,8 +15,8 @@ news_body_stats.py
   pip install requests pandas beautifulsoup4
 
 실행
-  python src/news_body_stats.py        <- 10개
-  python src/news_body_stats.py 30     <- 30개
+  python src/collect/news_body_stats.py        <- 10개
+  python src/collect/news_body_stats.py 30     <- 30개
 
 결과
   data/crawl/terms_decisions.csv : 언론사별 약관 자동판정, 근거 문장, 내가 답한 y/n, 확인 일시
@@ -68,6 +68,9 @@ if "@" not in CONTACT_EMAIL:
              "  PowerShell:  $env:CONTACT_EMAIL=\"내이메일@학교.ac.kr\"  로 설정한 뒤 다시 실행하세요.\n"
              "  (언론사가 문제를 느끼면 연락할 수 있게 밝혀 두는 것이 선의의 수집 표시입니다)")
 UA = f"Mozilla/5.0 (capstone research bot; contact: {CONTACT_EMAIL})"
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import RAW, CRAWL
 OUT = CRAWL / "news_stats.csv"
 
@@ -124,7 +127,7 @@ def get_article_list():
             sys.exit("\n[GDELT 거절] 파이썬 요청이 계속 막힙니다. 브라우저로 받아서 쓰세요:\n"
                      f"  1) 이 주소를 크롬에서 엽니다:\n     {BROWSER_LINK}\n"
                      f"  2) 받은 파일을 이 코드와 같은 폴더에 '{LIST_CSV}' 이름으로 저장\n"
-                     "  3) 다시 python src/news_body_stats.py")
+                     "  3) 다시 python src/collect/news_body_stats.py")
         arts = r.json().get("articles", []) if r.text.strip() else []
     df = pd.DataFrame(arts)
     if df.empty:

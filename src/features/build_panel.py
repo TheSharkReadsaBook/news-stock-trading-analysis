@@ -19,7 +19,8 @@ build_panel.py
   통제   : buy_lag1, net_ratio_lag1, ret_lag1, kospi_ret_lag1, is_hynix, dow_*
 
 실행
-  python src/build_panel.py
+  python src/features/build_panel.py
+  python src/features/build_panel.py --snapshot     <- 기사 수집이 아직 돌고 있을 때 (원본을 건드리지 않고 복사본으로 분석)
 
 결과
   data/processed/panel.csv          : 분석용 표 (회사 x 거래일)
@@ -35,6 +36,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import CRAWL, PROC, RAW
 OUT = PROC
 OPEN, CLOSE = "09:00", "15:30"
@@ -213,15 +217,26 @@ def main():
         for p in (RAW / new, OUT / new, OUT / old):
             if p.exists():
                 if p.name == old or p.parent != RAW:
-                    print(f"  [알림] {p} 를 읽습니다. python src/fetch_krx.py 를 다시 돌리면 data/raw/{new} 로 저장됩니다.")
+                    print(f"  [알림] {p} 를 읽습니다. python src/collect/fetch_krx.py 를 다시 돌리면 data/raw/{new} 로 저장됩니다.")
                 return p
-        sys.exit(f"[오류] data/raw/{new} 가 없습니다. 먼저 python src/fetch_krx.py")
+        sys.exit(f"[오류] data/raw/{new} 가 없습니다. 먼저 python src/collect/fetch_krx.py")
     if not (CRAWL / "news_scores.csv").exists():
-        sys.exit("[오류] data/crawl/news_scores.csv 가 없습니다. 먼저 python src/embed_news.py")
+        sys.exit("[오류] data/crawl/news_scores.csv 가 없습니다. 먼저 python src/collect/embed_news.py")
     TRADING = find("krx_investor_trading.csv", "y_individual.csv")
     PRICES = find("krx_prices.csv", "prices.csv")
-    repair_csv(CRAWL / "news_scores.csv")
-    news = pd.read_csv(CRAWL / "news_scores.csv", dtype={"date_raw": str, "pub_time": str})
+    scores = CRAWL / "news_scores.csv"
+    if "--snapshot" in sys.argv:
+        # 수집이 돌고 있는 중에 분석할 때: 원본은 건드리지 않고 복사본을 읽는다
+        import shutil
+        snap = OUT / "news_scores_snapshot.csv"
+        shutil.copyfile(scores, snap)
+        lines = snap.read_bytes().split(b"\n")
+        if lines and lines[-1].strip():                      # 쓰는 도중 잘린 마지막 줄은 버림
+            snap.write_bytes(b"\n".join(lines[:-1]) + b"\n")
+        print(f"  [스냅샷] 수집 중인 news_scores.csv 를 복사해서 읽습니다 -> {snap.name}")
+        scores = snap
+    repair_csv(scores)
+    news = pd.read_csv(scores, dtype={"date_raw": str, "pub_time": str}, on_bad_lines="skip")
     for c in ("title", "title_gdelt"):                     # &hellip; &middot; 같은 HTML 코드를 글자로 (… ·)
         if c in news.columns:
             news[c] = news[c].fillna("").astype(str).map(html.unescape)
@@ -328,7 +343,7 @@ def main():
     print(f"  개인이 산 날 비율: {panel['buy'].mean():.1%}   장 전 뉴스 있는 날: {panel['pre_has_news'].mean():.1%}")
     if panel["pre_has_news"].mean() < 0.3:
         print("  [주의] 장 전 뉴스가 있는 날이 30% 미만입니다. 대부분의 날이 '뉴스 없음'이라 모델 결과에 의미가 약합니다.\n"
-              "         기사를 더 수집하거나, 'python src/build_panel.py --news-period' 로 기사가 있는 기간만 분석하세요.")
+              "         기사를 더 수집하거나, 'python src/features/build_panel.py --news-period' 로 기사가 있는 기간만 분석하세요.")
     # 컬럼 순서: 식별 -> y -> 장 전 뉴스 -> 장중 뉴스 -> 통제변수
     pre_c = [c for c in panel.columns if c.startswith("pre_")]
     intra_c = [c for c in panel.columns if c.startswith("intra_")]

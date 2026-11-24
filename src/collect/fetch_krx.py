@@ -11,10 +11,10 @@ fetch_krx.py
     PowerShell:  $env:KRX_ID="아이디";  $env:KRX_PW="비밀번호"
 
 실행
-  python src/fetch_krx.py                       <- 2025-10-01 ~ 오늘 (전날 값 계산용으로 한 달 앞부터)
-  python src/fetch_krx.py 20251001 20261120     <- 기간 지정
-  python src/fetch_krx.py --only trading        <- 투자자별 거래실적만
-  python src/fetch_krx.py --only prices         <- 주가만
+  python src/collect/fetch_krx.py                       <- 2025-10-01 ~ 오늘 (전날 값 계산용으로 한 달 앞부터)
+  python src/collect/fetch_krx.py 20251001 20261120     <- 기간 지정
+  python src/collect/fetch_krx.py --only trading        <- 투자자별 거래실적만
+  python src/collect/fetch_krx.py --only prices         <- 주가만
 
 결과 (KRX에서 받은 값 그대로만 저장. 비율·수익률 같은 파생변수는 build_panel.py 에서 만든다)
   data/raw/krx_investor_trading.csv : company, date, 개인매수, 개인매도, 개인순매수, 전체매수,
@@ -33,6 +33,9 @@ TICKERS = {"삼성전자": "005930", "SK하이닉스": "000660"}
 KINDS = {"매수": "매수", "매도": "매도", "순매수": None}      # pykrx on= 값 (None = 기본 = 순매수)
 KOSPI = "1001"
 MARKET_ETF = "069500"                                         # KODEX 200 (코스피 지수 대용)
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import RAW
 SLEEP = 1.0                                                   # KRX 사이트 부담 줄이기
 
