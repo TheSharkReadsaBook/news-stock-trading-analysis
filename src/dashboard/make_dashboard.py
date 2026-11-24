@@ -70,6 +70,8 @@ def build():
             a = a.merge(sc[keep].drop_duplicates("url"), on="url", how="left")
         a["fb_net"] = a.get("fb_body_positive", 0) - a.get("fb_body_negative", 0)
         win = {"pre": "장 전", "intra": "장중(사건)", "intra_report": "장중 시황(분석 제외)"}
+        if "used" in a.columns:
+            a = a[a["used"] == 1]                                   # 심리 점수 계산에 쓴 기사만
         for r in a.itertuples():
             articles.append({"company": r.company, "date": r.trade_date, "window": win.get(r.window, r.window),
                              "ts": str(r.ts)[:16], "title": str(r.title), "url": str(r.url),
@@ -80,11 +82,13 @@ def build():
     model = {"perf": [], "coef": []}
     cmp_, coef = read("model_compare.csv"), read("model_coef.csv")
     if cmp_ is not None:
-        for r in cmp_.itertuples():
-            if str(getattr(r, "구분", "")).startswith("테스트") and pd.notna(r.AUC):
-                is_diff = "−" in str(r.모델) or " - " in str(r.모델)
-                model["perf"].append({"model": str(r.모델), "auc": float(r.AUC), "diff": is_diff,
-                                      "lo": float(r.정확도) if is_diff else None, "hi": float(r.Brier) if is_diff else None})
+        for r in cmp_.to_dict("records"):
+            g = str(r.get("구분", ""))
+            if g.startswith("3-1") and pd.notna(r.get("평균 AUC")):          # 시간 순서 5분할 평균 AUC
+                model["perf"].append({"model": str(r["모델"]), "auc": float(r["평균 AUC"]), "diff": False, "lo": None, "hi": None})
+            elif "AUC 차이" in g and pd.notna(r.get("AUC 차이")):            # 뉴스를 더한 효과와 95% 신뢰구간
+                model["perf"].append({"model": str(r["모델"]), "auc": float(r["AUC 차이"]), "diff": True,
+                                      "lo": float(r["CI 하한"]), "hi": float(r["CI 상한"])})
     if coef is not None:
         c = coef[coef["변수"].str.startswith(("pre_", "intra_")) & ~coef["변수"].str.endswith(("n_news", "has_news"))]
         for _, r in c.iterrows():
@@ -109,7 +113,7 @@ def build():
 TEMPLATE = r"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <!--REFRESH-->
-<title>투자는 심리다</title>
+<title>Dashboard</title>
 <style>
 :root{color-scheme:light;--bg:#f6f5f2;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--line:#e4e2dc;--axis:#c3c2b7;
  --s1:#2a78d6;--s2:#eb6834;--buy:#2a78d6;--sell:#e34948;--mid:#f0efec;--focus:#2a78d6}
@@ -140,7 +144,7 @@ td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}a{c
 .empty{color:var(--muted);padding:12px 0}.hit{cursor:pointer}
 button.theme{border:1px solid var(--line);background:var(--surface);color:var(--ink2);border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit}
 </style></head><body><div class="wrap">
-<div class="top"><div><h1>투자는 심리다</h1><p class="sub">장 시작 전 뉴스 심리가 그날 개인 투자자의 '사자 / 팔자'를 움직이는가 · 삼성전자 · SK하이닉스</p></div>
+<div class="top"><div><h1>test</h1><p class="sub">장 시작 전 뉴스 심리가 그날 개인 투자자의 '사자 / 팔자'를 움직이는가 · 삼성전자 · SK하이닉스</p></div>
 <div><span class="note" id="built"></span> <button class="theme" id="theme" type="button">화면 밝기</button></div></div>
 
 <div class="filters"><div class="seg" id="fComp"></div><div class="seg" id="fRange"></div></div>
@@ -153,7 +157,7 @@ button.theme{border:1px solid var(--line);background:var(--surface);color:var(--
 <div class="grid2">
 <div class="card"><h2>개인이 산 날 vs 판 날, 장 전 뉴스 감정 (KOTE)</h2><p class="note">뉴스가 있었던 날만. 막대 차이가 클수록 그 감정이 개인의 선택과 함께 움직였다는 뜻(인과는 모델 결과로 판단).</p>
 <div class="legend"><span><i style="background:var(--s1)"></i>산 날</span><span><i style="background:var(--s2)"></i>판 날</span></div><div id="cEmo"></div></div>
-<div class="card"><h2>모델 맞히기 점수 (테스트 기간 AUC)</h2><p class="note">0.5 = 찍기, 1 = 완벽. 기준선을 넘어야 뉴스 심리가 쓸모 있다는 뜻.</p><div id="cAuc"></div><div id="cDiff"></div></div>
+<div class="card"><h2>모델 맞히기 점수 (시간 순서 5분할 평균 AUC)</h2><p class="note">앞 기간으로 학습해 바로 뒤 기간을 맞힌 점수의 평균. 0.5 = 찍기, 1 = 완벽. 통제만(M0)보다 높아야 뉴스 심리가 예측에 도움이 된다는 뜻. 아래 신뢰구간은 앞 75% 학습 / 뒤 25% 테스트 기준.</p><div id="cAuc"></div><div id="cDiff"></div></div>
 </div>
 <div class="card"><h2>뉴스 심리 1표준편차 변화 → 개인이 살 확률 변화</h2><p class="note">로지스틱 회귀 평균 한계효과(%p). A = 장 전 뉴스만(예측), B = 장 전 + 장중 사건뉴스(설명). * p&lt;.05 ** p&lt;.01 *** p&lt;.001</p><div id="tCoef"></div></div>
 <div class="card"><h2 id="artTitle">기사 목록</h2><p class="note">위 그래프에서 날짜를 누르세요. 본문은 저장하지 않았고 제목·점수만 보여줍니다.</p><div id="tArt"></div></div>
@@ -222,8 +226,8 @@ function hbars(box,items,series,opt={}){box.replaceChildren();if(!items.length){
 function emo(){const it=D.emo.filter(e=>e.company===S.comp).map(e=>({label:e.var,buy:e.buy,sell:e.sell}));
  hbars($('#cEmo'),it,[{key:'buy',name:'산 날 평균',color:()=>css('--s1'),fmt:v=>fmt(v,3)},{key:'sell',name:'판 날 평균',color:()=>css('--s2'),fmt:v=>fmt(v,3)}],{L:130})}
 
-function auc(){const P=D.model.perf.filter(p=>!p.diff).map(p=>({label:p.model.replace(' (로지스틱)',' · 로지스틱').replace(' (부스팅)',' · 부스팅'),auc:p.auc,base:p.model.startsWith('기준')}));
- hbars($('#cAuc'),P,[{key:'auc',name:'AUC',color:it=>it.base?css('--muted'):css('--s1'),fmt:v=>fmt(v,3)}],{lo:0.3,hi:Math.max(0.8,...P.map(p=>p.auc)),ref:0.5,refLabel:'0.5 찍기',L:175,empty:'model_ab.py 를 실행하면 표시됩니다.'});
+function auc(){const P=D.model.perf.filter(p=>!p.diff).map(p=>({label:p.model.replace(/ \((.+)\)$/,' · $1'),auc:p.auc,base:p.model.startsWith('기준')}));
+ hbars($('#cAuc'),P,[{key:'auc',name:'AUC',color:it=>it.base?css('--muted'):css('--s1'),fmt:v=>fmt(v,3)}],{lo:0.3,hi:Math.max(0.8,...P.map(p=>p.auc)),ref:0.5,refLabel:'0.5 찍기',L:205,empty:'model_ab.py 를 실행하면 표시됩니다.'});
  const box=$('#cDiff');box.replaceChildren();for(const p of D.model.perf.filter(p=>p.diff)){const d=document.createElement('p');d.className='note';const sig=(p.lo>0||p.hi<0)?'유의':'유의하지 않음';d.textContent=`${p.model}: AUC ${p.auc>=0?'+':''}${fmt(p.auc,3)} [95% 신뢰구간 ${fmt(p.lo,3)} ~ ${fmt(p.hi,3)}] → ${sig}`;box.appendChild(d)}}
 
 function coef(){const box=$('#tCoef');box.replaceChildren();const C=D.model.coef;if(!C.length){const p=document.createElement('p');p.className='empty';p.textContent='model_ab.py 를 실행하면 표시됩니다.';box.appendChild(p);return}

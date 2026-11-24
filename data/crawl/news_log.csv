@@ -503,3 +503,6 @@ http://www.metroseoul.co.kr/article/20260506500298,metroseoul.co.kr,202605061045
 http://m.metroseoul.co.kr/article/20260507500037,m.metroseoul.co.kr,20260507011500,,읽기 실패(HTTPError),,nan
 https://www.busan.com/view/busan/view.php?code=2026012709590890530,busan.com,20260127021500,,읽기 실패(HTTPError),,nan
 https://www.kmib.co.kr/article/view.asp?arcid=1777444717&code=11131412&sid1=soc,kmib.co.kr,20260429100000,,읽기 실패(HTTPError),,nan
+http://m.metroseoul.co.kr/article/20260325500556,m.metroseoul.co.kr,20260325083000,,읽기 실패(HTTPError),,nan
+https://busanhaps.com/economy/sk-hynix-40-trillion-won-treasury-share-cancellation-2026/,busanhaps.com,20260821020000,,읽기 실패(ConnectionError),,20260820070500
+https://kbench.com/?q=node/280056,kbench.com,20260701163000,,읽기 실패(SSLError),,20260701070700
