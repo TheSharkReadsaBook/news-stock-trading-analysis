@@ -25,7 +25,7 @@ build_panel.py
 결과
   data/processed/panel.csv          : 분석용 표 (회사 x 거래일)
   data/processed/panel_columns.csv  : panel.csv 컬럼 설명 (구분, 뜻, 계산식)
-  data/processed/news_assigned.csv  : 기사마다 어느 거래일·어느 시간대(장전/장중/장중-시황제외)에 배정됐는지 (확인용)
+  data/processed/news_assigned.csv  : 기사마다 어느 거래일·어느 시간대(장전/장중/장중-시황제외)에 배정됐는지, 분석에 썼는지(used) (확인용)
 """
 
 import html
@@ -56,7 +56,11 @@ KOTE_GROUPS = {"긍정감정": ["기대감", "안심/신뢰"],
 MARKET_REPORT = r"특징주|급등|급락|강세|약세|상승세|하락세|상승 마감|하락 마감|장중|마감|순매수|순매도|주가|시총|신고가|신저가|[0-9.]+%\s*(?:↑|↓|상승|하락|올라|내려)"
 
 # 뉴스 없는 날 처리: "zero" = 감성 0 + has_news 표시 / "drop" = 그날 제외 (미정)
-NO_NEWS = "zero"
+NO_NEWS = "drop"
+
+# 회사 x 거래일 x 시간대마다 쓰는 최대 기사 수 (embed_news.py --cap 과 같은 값, 같은 md5(url) 순서)
+# 두 회사를 같이 언급한 기사, 예전 실행분 때문에 어떤 날은 10건을 넘게 모여 있어서 모든 날을 같은 기준으로 맞춘다
+MAX_PER_WINDOW = 10
 
 
 # ---------------------------------------------------------------- CSV 칸 맞추기 (embed_news.py 와 같은 함수)
@@ -102,7 +106,8 @@ def parse_ts(series, tz_naive):
     # 예) 1970-08-23 12:05:19.234500 -> 20261119234500
     bad = s.str.startswith("1970-")
     if bad.any():
-        us = (pd.to_datetime(s[bad], errors="coerce") - pd.Timestamp("1970-01-01")) // pd.Timedelta(microseconds=1)
+        td = pd.to_datetime(s[bad], errors="coerce") - pd.Timestamp("1970-01-01")
+        us = td.astype("timedelta64[us]").astype("int64")                  # 마이크로초 정수
         s[bad] = us.astype("Int64").astype(str)
     out = pd.Series(pd.NaT, index=s.index, dtype="datetime64[ns, Asia/Seoul]")
     digits = s.str.fullmatch(r"\d{14}")
@@ -156,6 +161,30 @@ def assign_window(ts, days):
     return day_out, win_out
 
 
+def count_all_news(days, tz):
+    """기사 수(관심도)는 점수를 매긴 일부가 아니라 BigQuery 기사 목록 전체에서 센다 (본문 접속 없음, 목록만 읽음)."""
+    cands = sorted(RAW.glob("bq-results-*.json"), key=lambda p: p.stat().st_mtime)
+    if not cands:
+        print("  [주의] data/raw 에 bq-results-*.json 이 없어 기사 수는 점수를 매긴 기사 수로 대신합니다.")
+        return None
+    p = cands[-1]
+    keep = {"url": str, "title": str, "pubts": str, "DATE": str}
+    try:
+        b = pd.read_json(p, dtype=keep, encoding="utf-8-sig", convert_dates=False, keep_default_dates=False)
+    except ValueError:
+        b = pd.read_json(p, lines=True, dtype=keep, encoding="utf-8-sig", convert_dates=False, keep_default_dates=False)
+    b["title"] = b["title"].fillna("").astype(str).map(html.unescape)
+    seen = parse_ts(b["DATE"], "UTC")
+    pub = parse_ts(b["pubts"], tz) if tz and "pubts" in b else pd.Series(pd.NaT, index=b.index, dtype="datetime64[ns, Asia/Seoul]")
+    pub[pub.notna() & (pub.dt.hour == 0) & (pub.dt.minute == 0) & (pub.dt.second == 0)] = pd.NaT
+    b["trade_date"], b["window"] = assign_window(pub.fillna(seen), days)
+    b.loc[(b["window"] == "intra") & b["title"].str.contains(MARKET_REPORT, regex=True), "window"] = "intra_report"
+    b["company"] = [companies(t) for t in b["title"]]
+    b = b.explode("company").dropna(subset=["company", "trade_date"]).drop_duplicates(["url", "company"])
+    print(f"  기사 수(n_news): {p.name} 의 전체 기사 {len(b):,}건(기사 x 회사)에서 셈")
+    return b.groupby(["company", "trade_date", "window"]).size()
+
+
 SAMSUNG_RE = r"삼성전자|삼전|\d+\s*만\s*전자|Samsung\s*Elec"          # embed_news.py 와 같은 패턴
 HYNIX_RE = r"하이닉스|하닉|(?<!피)닉스|hynix|Hynix|HYNIX"                 # 삼전닉스 -> 둘 다
 
@@ -186,7 +215,9 @@ def describe_columns(cols):
         "is_hynix": ("통제", "SK하이닉스이면 1", ""),
     }
     feat = {"fb_net": ("금융 감성: 긍정 확률 - 부정 확률 (KR-FinBert-SC)", "기사별 값의 평균"),
-            "n_news": ("기사 수", ""), "has_news": ("기사가 1건 이상이면 1", "")}
+            "n_news": ("기사 수 = 보도량 (BigQuery 목록 전체 기준, 장중은 시황 기사 제외)", "점수는 이 중 최대 "
+                       f"{MAX_PER_WINDOW}건으로 계산"),
+            "has_news": ("점수를 매긴 기사가 1건 이상이면 1", "")}
     rows = []
     for c in cols:
         if c in fixed:
@@ -268,9 +299,18 @@ def main():
     news["companies"] = [companies(x, y) for x, y in zip(news["title"].fillna(""), t2 if len(t2) else [""] * len(news))]
     news = news.explode("companies").rename(columns={"companies": "company"})
     news = news.dropna(subset=["company", "trade_date"])
-    news[["url", "title", "ts", "ts_source", "trade_date", "window", "company"]].to_csv(
+    # 같은 기사가 두 번 들어간 경우 제거 후, 회사 x 거래일 x 시간대마다 최대 MAX_PER_WINDOW 건만 사용
+    import hashlib
+    news = news.drop_duplicates(["url", "company"])
+    news["_key"] = news["url"].astype(str).map(lambda u: hashlib.md5(u.encode()).hexdigest())
+    news = news.sort_values(["company", "trade_date", "window", "_key"])
+    news["used"] = (news.groupby(["company", "trade_date", "window"]).cumcount() < MAX_PER_WINDOW).astype(int)
+    news[["url", "title", "ts", "ts_source", "trade_date", "window", "company", "used"]].to_csv(
         OUT / "news_assigned.csv", index=False, encoding="utf-8-sig")
-    print("  배정 결과(기사 x 회사):")
+    n_cut = int((news["used"] == 0).sum())
+    print(f"  시간대별 최대 {MAX_PER_WINDOW}건 기준으로 {n_cut:,}건 제외 (news_assigned.csv 의 used=0)")
+    news = news[news["used"] == 1].drop(columns=["_key", "used"])
+    print("  배정 결과(기사 x 회사, 사용분):")
     print(news.groupby(["company", "window"]).size().unstack(fill_value=0).to_string())
 
     # 3) 뉴스 심리 변수 (회사 x 거래일 x 시간대 평균)
@@ -296,8 +336,9 @@ def main():
     for win, tag in [("pre", "pre"), ("intra", "intra")]:
         g = news[news["window"] == win].groupby(["company", "trade_date"])
         a = g[list(feat_cols)].mean().rename(columns={c: f"{tag}_{v}" for c, v in feat_cols.items()})
-        a[f"{tag}_n_news"] = g.size()
+        a[f"{tag}_n_used"] = g.size()                  # 점수를 계산한 기사 수 (최대 MAX_PER_WINDOW) -> has_news 판단용
         agg[tag] = a
+    n_all = count_all_news(days, tz)                  # 실제 보도량 -> n_news
 
     # 4) 파생변수: y (원자료 금액으로 계산)
     y = y.sort_values(["company", "date"]).copy()
@@ -317,9 +358,17 @@ def main():
     panel = panel.rename(columns={"date": "trade_date"})
     for tag in ["pre", "intra"]:
         panel = panel.merge(agg[tag].reset_index(), on=["company", "trade_date"], how="left")
-        n = f"{tag}_n_news"
-        panel[n] = panel[n].fillna(0)
-        panel[f"{tag}_has_news"] = (panel[n] > 0).astype(int)
+        n, used = f"{tag}_n_news", f"{tag}_n_used"
+        panel[used] = panel[used].fillna(0)
+        panel[f"{tag}_has_news"] = (panel[used] > 0).astype(int)   # 점수 매긴 기사가 있는 날
+        if n_all is not None:
+            cnt = n_all.rename(n).reset_index()
+            cnt = cnt[cnt["window"] == tag].drop(columns="window")
+            panel = panel.merge(cnt, on=["company", "trade_date"], how="left")
+            panel[n] = panel[n].fillna(0).astype(int)
+        else:
+            panel[n] = panel[used]
+        panel = panel.drop(columns=[used])
         cols = [c for c in panel.columns if c.startswith(f"{tag}_") and c not in (n, f"{tag}_has_news")]
         panel[cols] = panel[cols].fillna(0.0)          # 뉴스 없는 날 = 감성 0(중립)
     panel["is_hynix"] = (panel["company"] == "SK하이닉스").astype(int)
@@ -329,9 +378,13 @@ def main():
 
     before = len(panel)
     panel = panel.dropna(subset=["buy_lag1", "net_ratio_lag1", "ret_lag1", "kospi_ret_lag1"])
+    n_lag = before - len(panel)
+    n_nonews = 0
     if NO_NEWS == "drop":
+        n_nonews = int((panel["pre_has_news"] == 0).sum())
         panel = panel[panel["pre_has_news"] == 1]
-    print(f"\n분석용 행: {len(panel):,} (첫날 등 전일값 없는 {before - len(panel)}행 제외)")
+    print(f"\n분석용 행: {len(panel):,} (전일값 없는 첫날 등 {n_lag}행"
+          + (f", 장 전 기사 없는 날 {n_nonews}행" if NO_NEWS == "drop" else "") + " 제외)")
 
     # 기사가 실제로 있는 기간
     nd = panel.loc[panel["pre_has_news"] == 1, "trade_date"]

@@ -42,9 +42,9 @@ capstone/
 ├─ requirements.txt
 ├─ src/                  코드
 │   ├─ paths.py          폴더 위치 (공통, 직접 실행 X)
-│   ├─ collect/          ① 수집: embed_news, news_body_stats, fetch_krx, count_plan
+│   ├─ collect/          ① 수집: embed_news, news_body_stats, fetch_krx
 │   ├─ features/         ② 분석표 만들기: build_panel
-│   ├─ analysis/         ③ 분석: model_ab, robust_checks, explain_pos
+│   ├─ analysis/         ③ 분석: eda, model_ab, robust_checks, explain_pos
 │   └─ dashboard/        ④ 대시보드: make_dashboard
 ├─ data/
 │   ├─ raw/              받은 그대로 (bq-results-*.json, krx_investor_trading.csv, krx_prices.csv)
@@ -67,8 +67,9 @@ capstone/
 | `collect/news_body_stats.py` | 직접 실행 X. robots.txt 확인, 약관 자동판정, 요청 간격(5초) 등 `embed_news.py`가 가져다 쓰는 기능 |
 | `collect/fetch_krx.py` | KRX에서 ① 투자자별 거래실적(개인 매수·매도·순매수 → y), ② 종목 종가·수익률과 시장 수익률(KODEX 200 ETF → 통제변수)을 한 번에 수집 |
 | `features/build_panel.py` | 기사 시각으로 장 전 / 장중 / 장중 시황 기사 구분, 회사 × 날짜 표 생성 |
-| `analysis/model_ab.py` | 로지스틱 회귀·부스팅으로 모델 비교, 우도비 검정, 시간 분할 AUC |
-| `analysis/robust_checks.py` | 강건성 분석: 변수 간 상관·VIF, 하나씩 넣기, 변수 묶음별 우도비 검정, 보조 y(net_ratio, buy_intensity) 회귀, 회사별 분석 |
+| `analysis/eda.py` | 탐색적 데이터 분석 (results/eda/): 중복·결측 점검, 범주형·수치형 요약, 이상값(IQR·z), 변수별 히스토그램·박스플롯, 추이·상관 그래프 |
+| `analysis/model_ab.py` | 모델 M0·A·B 비교. 로지스틱 계수(Driscoll-Kraay 표준오차), 우도비 검정, 시간 순서 5분할·75/25 테스트 AUC (로지스틱·부스팅·랜덤포레스트·KNN·SVM). 기사 수 log, 초과수익률 사용 |
+| `analysis/robust_checks.py` | 강건성 분석: 상관·VIF, 하나씩 넣기, 묶음별 우도비 검정, 보조 y 회귀, 회사별, 기사 충분한 날만, 조건 바꾸기(기사 수 원값·윈저화·7월 제외·월 더미·날짜 군집 SE) |
 | `analysis/explain_pos.py` | 긍정감정 수준별 개인 순매수일 비율, 금융 감성 × 긍정감정 2×2 비교 (화면 출력만) |
 | `dashboard/make_dashboard.py` | 결과를 하나의 HTML 대시보드로 생성 |
 | `paths.py` | 직접 실행 X. 폴더 위치(data/raw, data/processed, results)를 정함 |
@@ -127,9 +128,10 @@ export KRX_PW="..."
 `capstone/` 폴더에서:
 
 ```bash
-python src/collect/embed_news.py --pre-only --cap 5 --n 100000   # data/raw 의 최신 bq-results-*.json 자동 사용
+python src/collect/embed_news.py --cap 10 --n 10000   # data/raw 의 최신 bq-results-*.json 자동 사용
 python src/collect/fetch_krx.py            # --only trading 또는 --only prices 로 하나만 받기 가능
 python src/features/build_panel.py
+python src/analysis/eda.py               # 탐색적 데이터 분석 (표 + 그래프)
 python src/analysis/model_ab.py
 python src/analysis/robust_checks.py        # 선택: 강건성 분석
 python src/analysis/explain_pos.py          # 선택: 긍정감정 효과 단순 비교
@@ -137,12 +139,11 @@ python src/dashboard/make_dashboard.py
 ```
 
 - `embed_news.py` 옵션
-  - `--pre-only`: 장 전 기사만 수집
-  - `--cap 5`: 회사·날·시간대마다 최대 5건
+  - `--cap 10`: 회사·날·시간대(장 전 / 장중)마다 최대 10건
   - `--days N`: 최근 N일만
   - `--n`: 최대 기사 수
   - `--input 파일이름`: 특정 기사 목록 지정 (data/raw 에 있으면 이름만 써도 됨)
-- 1년 치 `--pre-only --cap 5` 기준 최대 약 2,500건, 약 7시간
+- 1년 치 `--cap 10` 기준 약 1만 건, 시간당 약 450건
 - 중간에 멈춰도 다시 실행하면 이미 받은 기사는 건너뛰고 이어서 진행
 - `model_ab.py`는 거래일 30일 미만이면 자동으로 멈춤
 - 모델을 다시 돌리기 전 이전 `model_coef.csv`, `model_compare.csv`는 지우는 것이 안전
