@@ -6,7 +6,7 @@
 - 단위: 회사 × 거래일, 약 1년
 - 종속변수: 순매수 여부 (개인 매수 금액 − 개인 매도 금액 > 0 이면 1, 아니면 0)
 - 독립변수: 장 전 뉴스(전날 15:30 ~ 당일 09:00)의 심리 3개 = 장 전 금융 감성(KR-FinBert-SC), 장 전 긍정감정·부정감정(KOTE)
-- 분석: 머신러닝 분류 5종(로지스틱·부스팅·랜덤포레스트·KNN·SVM)으로 예측 성능 평가
+- 분석: 분류 모형 5종(로지스틱 회귀·부스팅·랜덤포레스트·k-NN·SVM)으로 예측 성능 평가. 방법은 강의 자료(5주차 머신러닝의 기본 개념, 7주차 로지스틱 회귀분석과 의사결정나무) 범위 안에서만 씀
 
 ---
 
@@ -23,7 +23,7 @@
 [3] src/features/build_panel.py     기사를 장 전 / 장중으로 나눠 하루 단위로 합침 (모형에는 장 전만)
         ▼
 [4] src/analysis/eda.py            탐색적 데이터 분석
-    src/analysis/model_ab.py       머신러닝 분류 (장 전 뉴스 심리 -> 순매수 여부)
+    src/analysis/model_ab.py       분류 모형 (장 전 뉴스 심리 -> 순매수 여부)
         ▼
 [5] src/dashboard/make_dashboard.py    대시보드 생성
 ```
@@ -66,10 +66,10 @@ capstone/
 | `collect/embed_news.py` | 기사 목록을 읽고 기사마다 접속해 심리 점수 계산. 본문은 메모리에서만 쓰고 버림 |
 | `collect/news_body_stats.py` | 직접 실행 X. robots.txt 확인, 약관 자동판정, 요청 간격(5초) 등 `embed_news.py`가 가져다 쓰는 기능 |
 | `collect/fetch_krx.py` | KRX 투자자별 거래실적(개인 매수·매도·순매수 금액) 수집 |
-| `features/build_panel.py` | 기사 시각으로 장 전 / 장중 / 장중 시황 기사 구분, 회사 × 날짜 표 생성 |
-| `analysis/eda.py` | 탐색적 데이터 분석 (results/eda/): 중복·결측 점검, 범주형·수치형 요약, 이상값(IQR), 히스토그램·상자그림, 추이·상관 그래프, 기사 시각 분포 |
-| `analysis/model_ab.py` | 장 전 금융 감성·긍정감정·부정감정으로 순매수 여부를 예측하는 분류 모델 5종(로지스틱·부스팅·랜덤포레스트·KNN·SVM). 시간 순서 5분할·75/25 테스트의 분류 평가지표(혼동행렬, 정확도, 정밀도, 재현율, F1, ROC-AUC), ROC-AUC 신뢰구간 |
-| `dashboard/make_dashboard.py` | 결과를 하나의 HTML 대시보드로 생성 |
+| `features/build_panel.py` | 기사 시각으로 장 전 / 장중 구분(시황 기사 포함, 시간 기준만), 회사 × 날짜 표 생성 |
+| `analysis/eda.py` | 탐색적 데이터 분석 (results/eda/): 중복·결측 점검, 범주형·수치형 요약, 이상값(IQR), 히스토그램·상자그림, 추이·상관 그래프, 기사 시각 분포, 순매수일 vs 순매도일 뉴스 심리, 이상값 방향(아래쪽/위쪽)·그날 뉴스·그날 개인 매매, 하루 기사 수 분포 |
+| `analysis/model_ab.py` | 장 전 금융 감성·긍정감정·부정감정으로 순매수 여부를 예측하는 분류 모형 5종(로지스틱 회귀·부스팅·랜덤포레스트·k-NN·SVM). 아래 "분류 모형 절차" 참고 |
+| `dashboard/make_dashboard.py` | 결과를 하나의 HTML 대시보드로 생성 (뉴스 심리 추이, 순매수 비율, 기사 시각 분포, 혼동행렬, 평가 자료 성능, 감성 이상값과 그날 기사) |
 | `paths.py` | 직접 실행 X. 폴더 위치(data/raw, data/processed, results)를 정함 |
 
 ### 입력 (`data/raw/`)
@@ -90,7 +90,9 @@ capstone/
 | `panel.csv` | data/processed | build_panel | ★ 분석용 최종 표 (회사 × 거래일). 파생변수는 모두 여기서 계산: 식별 → 종속변수 → 장 전 뉴스 → 장중 뉴스(EDA용) → 모형 미사용 열 순 |
 | `panel_columns.csv` | data/processed | build_panel | panel.csv 컬럼 설명 (구분, 뜻, 계산식) |
 | `news_assigned.csv` | data/processed | build_panel | 기사별로 배정된 날짜·시간대 (확인용) |
-| `model_compare.csv` | results | model_ab | 5분할 평균 ROC-AUC·F1, 테스트 분류 평가지표·혼동행렬, ROC-AUC 신뢰구간 |
+| `model_compare.csv` | results | model_ab | 모형별 평가 자료 성능(정확도, 정밀도, 재현율, F1, AUC), 혼동행렬(TN·FP·FN·TP), 학습 정확도 |
+| `model_tuning.csv` | results | model_ab | 모형별 고른 초매개변수, 교차검증 정확도 |
+| `eda/` | results | eda | 탐색적 데이터 분석 표·그림 |
 | `dashboard.html` | results | make_dashboard | 브라우저로 여는 대시보드 |
 | `*.bak` | data/crawl | embed_news, build_panel | CSV 자동 수정 전 백업. 문제 없으면 삭제 가능 |
 
@@ -138,8 +140,8 @@ python src/dashboard/make_dashboard.py
   - `--input 파일이름`: 특정 기사 목록 지정 (data/raw 에 있으면 이름만 써도 됨)
 - 1년 치 `--cap 10` 기준 약 1만 건, 시간당 약 450건
 - 중간에 멈춰도 다시 실행하면 이미 받은 기사는 건너뛰고 이어서 진행
-- `model_ab.py`는 거래일 30일 미만이면 자동으로 멈춤
 - 예전 버전에서 만든 `results/model_coef.csv`, `results/robust_checks.csv`는 더 쓰지 않으므로 지워도 됨
+- `src/analysis/`의 `simple_logit.py`, `robust_checks.py`, `explain_pos.py`, `eda_extra.py`, `weekday_check.py`, `outlier_direction.py`는 더 쓰지 않으므로 지워도 됨
 
 ### 분석 설정 (`src/features/build_panel.py` 윗부분)
 
@@ -150,9 +152,40 @@ python src/dashboard/make_dashboard.py
 | `NO_NEWS` | `"drop"` (기본) | 장 전 기사가 없는 날 제외 |
 | | `"zero"` | 기사 없는 날 심리 점수를 0으로 채우고 has_news=0 표시 |
 
+### 분류 모형 절차 (`src/analysis/model_ab.py`)
+
+강의 자료 5주차 26쪽의 순서를 따름.
+
+| 단계 | 내용 |
+|---|---|
+| 자료 분할 | 날짜 순서로 앞 70%는 학습 자료, 뒤 30%는 평가 자료. 시간 순서가 있는 자료라 무작위로 섞지 않음 |
+| 교차검증 | 학습 자료만 5개 조각으로 나눔. 검증 조각은 항상 학습 조각보다 뒤 기간 (같은 날 두 회사는 같은 조각) |
+| 초매개변수 선택 | `GridSearchCV(scoring="accuracy")`로 후보 조합마다 교차검증 정확도를 구해 가장 높은 조합을 고름. 로지스틱 회귀는 초매개변수 없이 최대가능도로 적합 |
+| 재학습 | 고른 조합으로 학습 자료 전체에 다시 적합 |
+| 최종 평가 | 평가 자료로 1회. 혼동행렬, 정확도, 정밀도, 재현율, F1, AUC (양성 = 순매수일, 임계값 0.5). 학습 정확도와 평가 정확도도 함께 저장 |
+| 표준화 | k-NN·SVM만. 분할한 뒤 학습 자료의 평균·표준편차로 맞춤 |
+
+초매개변수 후보
+
+| 모형 | 후보 |
+|---|---|
+| 로지스틱 회귀 | 없음 |
+| 부스팅 | max_depth 1·2·3, min_samples_leaf 20·30·50, learning_rate 0.03·0.1 (max_iter 100) |
+| 랜덤포레스트 | max_depth 2·3·4·6, min_samples_leaf 20·30·50 (나무 300그루) |
+| k-NN | n_neighbors 15·25·45·75 |
+| SVM | C 0.1·0.3·1·3, gamma scale·0.1 (rbf) |
+
 ## 주요 결과
 
-- 바뀐 분석 설계로 다시 실행한 뒤 기재
+평가 자료(2026-07-30 이후 155행, 순매수일 71 / 순매도일 84) 기준
+
+| 모형 | 정확도 | 정밀도 | 재현율 | F1 | AUC | 학습 정확도 |
+|---|---|---|---|---|---|---|
+| 로지스틱 회귀 | 0.458 | 0.458 | 1.000 | 0.628 | 0.579 | 0.580 |
+| 부스팅 | 0.458 | 0.458 | 1.000 | 0.628 | 0.616 | 0.580 |
+| 랜덤포레스트 | 0.471 | 0.464 | 0.986 | 0.631 | 0.596 | 0.610 |
+| k-NN | 0.477 | 0.462 | 0.859 | 0.601 | 0.543 | 0.569 |
+| SVM | 0.458 | 0.458 | 1.000 | 0.628 | 0.553 | 0.580 |
 
 ---
 

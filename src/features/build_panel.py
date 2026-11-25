@@ -4,7 +4,7 @@ build_panel.py
 '회사 x 거래일' 한 줄로 합친다.
 
   장 전 뉴스 (모형에 사용) : (전 거래일 15:30, 당일 09:00]   예) 월요일 = 금 15:30 ~ 월 09:00
-  장중 뉴스 (EDA 그림용)   : [당일 09:00, 15:30]  단, 제목이 시황 기사(특징주, 급락, 순매수 …)인 것은 뺀다
+  장중 뉴스 (EDA 그림용)   : [당일 09:00, 15:30]  (시황 기사도 포함. 장 전·장중 모두 시간 기준으로만 나눔)
   순매수 여부 (buy)        : 당일 개인 매수 금액 - 개인 매도 금액 > 0 이면 1, 아니면 0
 
 준비
@@ -23,7 +23,7 @@ build_panel.py
 결과
   data/processed/panel.csv          : 분석용 표 (회사 x 거래일)
   data/processed/panel_columns.csv  : panel.csv 컬럼 설명 (구분, 뜻, 계산식)
-  data/processed/news_assigned.csv  : 기사마다 어느 거래일·어느 시간대(장전/장중/장중-시황제외)에 배정됐는지, 분석에 썼는지(used) (확인용)
+  data/processed/news_assigned.csv  : 기사마다 어느 거래일·어느 시간대(장전/장중)에 배정됐는지, 분석에 썼는지(used) (확인용)
 """
 
 import html
@@ -50,8 +50,6 @@ KOTE_MODE = "group"
 KOTE_GROUPS = {"긍정감정": ["기대감", "안심/신뢰"],
                "부정감정": ["불안/걱정", "공포/무서움"]}
 
-# 장중 시황 기사(매매·주가 움직임을 보도한 기사) 제목 표현 -> 장중 뉴스에서 제외
-MARKET_REPORT = r"특징주|급등|급락|강세|약세|상승세|하락세|상승 마감|하락 마감|장중|마감|순매수|순매도|주가|시총|신고가|신저가|[0-9.]+%\s*(?:↑|↓|상승|하락|올라|내려)"
 
 # 뉴스 없는 날 처리: "zero" = 감성 0 + has_news 표시 / "drop" = 그날 제외 (미정)
 NO_NEWS = "drop"
@@ -271,10 +269,7 @@ def main():
     # 2) 거래일·시간대 배정
     days = sorted(y["date"].unique())
     news["trade_date"], news["window"] = assign_window(news["ts"], days)
-    news["market_report"] = news["title"].fillna("").str.contains(MARKET_REPORT, regex=True)
-    # 시황 기사(주가·매매 결과를 보도한 기사)는 장 전·장중 모두 뺀다 (전날 장 마감 시황이 오늘 장 전에 섞이지 않게)
-    news.loc[(news["window"] == "intra") & news["market_report"], "window"] = "intra_report"
-    news.loc[(news["window"] == "pre") & news["market_report"], "window"] = "pre_report"
+    # 시황 기사(주가 움직임 보도)도 빼지 않음: 장 전 기사는 모두 9시 전에 알 수 있는 정보 (2026-11-26 설계 변경)
     t2 = news["title_gdelt"].fillna("") if "title_gdelt" in news.columns else ""
     news["companies"] = [companies(x, y) for x, y in zip(news["title"].fillna(""), t2 if len(t2) else [""] * len(news))]
     news = news.explode("companies").rename(columns={"companies": "company"})

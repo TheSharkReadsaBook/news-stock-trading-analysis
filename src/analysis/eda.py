@@ -14,12 +14,14 @@ eda.py
   0_box.png             수치형 변수별 상자그림 (이상값 확인)
   1_net_ratio.png       순매수 비율 날짜별 추이 (회사별)
   2_buy_rate.png        순매수일 비율: 회사별 · 요일별
-  3_news_count.png      기사 시각 분포 (장 전 / 장중 / 장중 시황)
-  4_sentiment.png       장 전 뉴스 심리 날짜별 추이 (5거래일 이동평균)
+  3_news_count.png      기사 시각 분포 (장 전 / 장중, 시황 기사 포함)
   4_sentiment.png       장 전(왼쪽) · 장중(오른쪽) 뉴스 심리 날짜별 추이 (5거래일 이동평균)
   5_corr.png            변수 간 상관 히트맵 (+ corr.csv). 매매 / 장 전 뉴스 / 장중 뉴스 묶음 경계선
   6_buy_vs_sell.png     순매수일 vs 순매도일의 장 전 · 장중 뉴스 심리 분포
-  7_pre_vs_intra.png    같은 날 순매수와의 상관: 장 전 뉴스 vs 장중 뉴스 (+ 7_pre_vs_intra.csv)
+  7_outliers_direction.csv  감성 이상값 아래쪽·위쪽 개수와 정상 범위
+  7_outliers_news.csv   이상값마다 그날 개인 매매와 그날 점수에 쓴 기사 제목·기사 점수
+  7_outliers_buy.csv    변수·방향별 그날 개인 순매수일 비율
+  8_news_per_day.csv   하루 기사 수 분포 (1건 / 2~4건 / 5~9건 / 10건인 날 수)
 
 분석에 쓰는 변수: 순매수 여부(종속변수), 장 전 금융 감성·긍정감정·부정감정(독립변수).
 참고용으로 함께 보는 변수: 순매수 비율·매수 비중, 장중 금융 감성·긍정감정·부정감정(모형에는 안 씀).
@@ -28,7 +30,7 @@ eda.py
 import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
-from paths import PROC, RES
+from paths import CRAWL, PROC, RES
 
 import matplotlib
 matplotlib.use("Agg")
@@ -233,8 +235,7 @@ if asg is not None:
     t = pd.to_datetime(asg["ts"], errors="coerce", utc=True).dt.tz_convert("Asia/Seoul")
     h = pd.DataFrame({"hour": t.dt.hour, "window": asg["window"]}).dropna()
     prev = None
-    for wins, color, wlab in [(["pre"], BLUE, "장 전"), (["intra"], ORANGE, "장중"),
-                              (["pre_report", "intra_report"], "#9AA3B2", "시황(제외)")]:
+    for wins, color, wlab in [(["pre"], BLUE, "장 전"), (["intra"], ORANGE, "장중")]:
         c = h[h["window"].isin(wins)]["hour"].value_counts().reindex(range(24), fill_value=0)
         ax.bar(c.index, c.values, color=color, width=0.85, label=wlab, zorder=3, bottom=prev)
         prev = c if prev is None else prev + c
@@ -306,31 +307,87 @@ for ax, c in zip(axes.flat, [c for r in rows6 for c in r]):
 fig.suptitle("순매도일 vs 순매수일의 뉴스 심리" + (" (위 장 전, 아래 장중)" if INTRA else ""), x=0.01, ha="left", fontsize=12, color=INK)
 save(fig, "6_buy_vs_sell.png")
 
-# ---------------------------------------------------------------- 7) 같은 날 순매수와의 상관: 장 전 vs 장중
-if INTRA:
-    d2 = df.dropna(subset=INTRA)                                   # 장중 기사가 있는 날만 (장 전과 같은 날끼리 비교)
-    rows = []
-    for pc, ic in pairs:
-        for col, kind in [(pc, "장 전"), (ic, "장중")]:
-            rows.append({"구분": kind, "변수": lab(col).replace("장 전 ", "").replace("장중 ", ""),
-                         "순매수 여부와 상관": round(d2[col].corr(d2["buy"]), 3),
-                         "순매수 비율과 상관": round(d2[col].corr(d2["net_ratio"]), 3), "날 수": len(d2)})
-    pv = pd.DataFrame(rows)
-    pv.to_csv(OUT / "7_pre_vs_intra.csv", index=False, encoding="utf-8-sig")
-    print("\n[같은 날 순매수와의 상관: 장 전 vs 장중 (장중 기사가 있는 날만)]")
-    print(pv.to_string(index=False))
-    print(f"  저장: {OUT / '7_pre_vs_intra.csv'}")
-    fig, ax = plt.subplots(figsize=(6, 3.4))
-    vn = list(dict.fromkeys(pv["변수"])); x = np.arange(len(vn)); wid = 0.38
-    for j, (kind, color) in enumerate([("장 전", BLUE), ("장중", ORANGE)]):
-        v = pv[pv["구분"] == kind].set_index("변수").loc[vn, "순매수 비율과 상관"]
-        ax.bar(x + (j - 0.5) * wid, v, wid, color=color, label=kind + " 뉴스", zorder=3)
-    band = 1.96 / np.sqrt(len(d2))
-    ax.axhspan(-band, band, color=GRID, alpha=0.6, zorder=1); ax.axhline(0, color=MUTED, lw=0.8)
-    ax.set_xticks(x); ax.set_xticklabels(vn); ax.set_ylabel("순매수 비율과 상관", fontsize=9, color=MUTED)
-    ax.set_title(f"같은 날 순매수 비율과의 상관: 장 전 vs 장중 (회색 띠 = ±{band:.2f}, 우연 범위)",
-                 loc="left", fontsize=10.5, color=INK)
-    ax.legend(frameon=False, fontsize=8.5); style(ax)
-    save(fig, "7_pre_vs_intra.png")
+# ---------------------------------------------------------------- 7) 감성 이상값: 아래쪽 / 위쪽 + 그날 뉴스 + 그날 개인 매매
+# 기준은 0-4 와 같은 IQR. 장 전 변수 = 그날 장 전 기사, 장중 변수 = 그날 장중 기사 (점수에 실제로 쓴 기사 used=1)
+# 뜻: 금융 감성 아래쪽 = 유난히 나쁜 보도, 위쪽 = 유난히 좋은 보도 / 긍정·부정감정 아래쪽 = 그 감정 표현이 거의 없는 날, 위쪽 = 몰린 날
+VARS9 = {"pre_fb_net": ("pre", "art_fb", "나쁜", "좋은"), "pre_kote_긍정감정": ("pre", "art_pos", "나쁜", "좋은"),
+         "pre_kote_부정감정": ("pre", "art_neg", "좋은", "나쁜"), "intra_fb_net": ("intra", "art_fb", "나쁜", "좋은"),
+         "intra_kote_긍정감정": ("intra", "art_pos", "나쁜", "좋은"), "intra_kote_부정감정": ("intra", "art_neg", "좋은", "나쁜")}
+SHOW = 3                                              # 콘솔에 방향별로 보여 줄 날 수 (csv 에는 전부)
+scf = CRAWL / "news_scores.csv"
+if asg is not None and scf.exists():
+    sc = pd.read_csv(scf, on_bad_lines="skip").drop_duplicates("url")
+    sc["art_fb"] = sc["fb_body_positive"] - sc["fb_body_negative"]                       # 기사 금융 감성
+    sc["art_pos"] = sc[["kote_기대감", "kote_안심/신뢰"]].mean(axis=1)                    # 기사 긍정감정
+    sc["art_neg"] = sc[["kote_불안/걱정", "kote_공포/무서움"]].mean(axis=1)                # 기사 부정감정
+    art = asg.assign(trade_date=pd.to_datetime(asg["trade_date"])).merge(
+        sc[["url", "art_fb", "art_pos", "art_neg"]], on="url", how="left")
+    base = df["buy"].mean()
+    rows9, news9, buy9 = [], [], []
+    print("\n[감성 이상값: 아래쪽 / 위쪽 + 그날 뉴스 + 그날 개인]  아래쪽 = Q1 - 1.5×IQR 미만, 위쪽 = Q3 + 1.5×IQR 초과")
+    for c, (win, acol, _, _) in VARS9.items():
+        if c not in df.columns:
+            continue
+        name = lab(c)
+        v = df[c].dropna()
+        q1, q3 = v.quantile(.25), v.quantile(.75); iqr = q3 - q1
+        lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+        sides = {"아래쪽": df.loc[v.index[v < lo]].sort_values(c), "위쪽": df.loc[v.index[v > hi]].sort_values(c, ascending=False)}
+        rows9.append({"변수": name, "정상 범위 하한": round(lo, 4), "정상 범위 상한": round(hi, 4), "전체 행": len(v),
+                      "아래쪽 개수": len(sides["아래쪽"]), "위쪽 개수": len(sides["위쪽"]),
+                      "이상값 비율(%)": round((len(sides["아래쪽"]) + len(sides["위쪽"])) / len(v) * 100, 1)})
+        print(f"\n■ {name}: 아래쪽 {len(sides['아래쪽'])}개 / 위쪽 {len(sides['위쪽'])}개  (정상 범위 {lo:.3f} ~ {hi:.3f})")
+        for side, t in sides.items():
+            if not len(t):
+                continue
+            buy9.append({"변수": name, "방향": side, "날 수": len(t), "순매수일": int(t["buy"].sum()),
+                         "순매수일 비율(%)": round(t["buy"].mean() * 100, 1), "전체 순매수일 비율(%)": round(base * 100, 1),
+                         "평균 순매수 비율": round(t["net_ratio"].mean(), 3)})
+            print(f"  {side} 이상값 날 개인 순매수일 {int(t['buy'].sum())}/{len(t)}일 ({t['buy'].mean():.0%}, 전체 {base:.0%})")
+        for side, t in sides.items():
+            for k, r in enumerate(t.itertuples()):
+                day = r.trade_date
+                a = art[(art["company"] == r.company) & (art["trade_date"] == day) & (art["window"] == win)]
+                a = a.sort_values(acol, ascending=(side == "아래쪽"))          # 그날 값을 가장 끈 기사부터
+                val, nr = df.loc[r.Index, c], df.loc[r.Index, "net_ratio"]
+                act = "순매수" if df.loc[r.Index, "buy"] == 1 else "순매도"
+                if k < SHOW:
+                    print(f"  [{side}] {r.company} {day:%Y-%m-%d}  하루 값 {val:.3f} | 그날 개인 {act} (순매수 비율 {nr:+.3f}) (기사 {len(a)}건)")
+                    for x in a.head(5).itertuples():
+                        print(f"      {getattr(x, acol):+.3f}  {x.title}")
+                base_row = {"변수": name, "방향": side, "회사": r.company, "날짜": f"{day:%Y-%m-%d}",
+                            "하루 값": round(val, 4), "그날 개인": act, "순매수 비율": round(nr, 4)}
+                if len(a) == 0:
+                    news9.append({**base_row, "기사 점수": None, "기사 제목": "(기사 없음)", "url": ""})
+                for x in a.itertuples():
+                    news9.append({**base_row, "기사 점수": round(getattr(x, acol), 4), "기사 제목": x.title, "url": x.url})
+    pd.DataFrame(rows9).to_csv(OUT / "7_outliers_direction.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame(news9).to_csv(OUT / "7_outliers_news.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame(buy9).to_csv(OUT / "7_outliers_buy.csv", index=False, encoding="utf-8-sig")
+    print(f"  * 기사 점수 = 그 기사의 같은 감성 점수, 하루 값 = 그날 기사 점수들의 평균")
+    for nm in ["7_outliers_direction.csv", "7_outliers_news.csv", "7_outliers_buy.csv"]:
+        print(f"  저장: {OUT / nm}")
+else:
+    print("\n[7) 감성 이상값 + 뉴스] news_assigned.csv 또는 news_scores.csv 가 없어 건너뜀")
+
+# ---------------------------------------------------------------- 8) 하루 기사 수 분포 (점수에 쓴 기사, 하루 최대 10건)
+# 기사가 1건뿐인 날은 그 기사 하나가 그날 점수 전체가 되므로 값이 극단으로 튀기 쉬움
+rows10 = []
+if asg is not None:
+    keys = df[["company", "trade_date"]].assign(trade_date=lambda d: d["trade_date"].dt.strftime("%Y-%m-%d"))
+    a10 = asg.assign(trade_date=pd.to_datetime(asg["trade_date"]).dt.strftime("%Y-%m-%d")).merge(keys, on=["company", "trade_date"])
+    for win, wname in [("pre", "장 전"), ("intra", "장중")]:
+        n = a10[a10["window"] == win].groupby(["company", "trade_date"]).size()
+        for comp, g in [("전체", n)] + [(cp, n.xs(cp, level="company")) for cp in sorted(n.index.get_level_values(0).unique())]:
+            cut = pd.cut(g, [0, 1, 4, 9, 10], labels=["1건", "2~4건", "5~9건", "10건"])
+            cnt = cut.value_counts().reindex(["1건", "2~4건", "5~9건", "10건"], fill_value=0)
+            rows10.append({"시간대": wname, "회사": comp, "기사 있는 날": len(g), **{k: int(v) for k, v in cnt.items()},
+                           "하루 평균 기사 수": round(g.mean(), 2)})
+if rows10:
+    t10 = pd.DataFrame(rows10)
+    t10.to_csv(OUT / "8_news_per_day.csv", index=False, encoding="utf-8-sig")
+    print("\n[하루 기사 수 분포 (점수에 쓴 기사, 최대 10건)]")
+    print(t10.to_string(index=False))
+    print(f"  저장: {OUT / '8_news_per_day.csv'}")
 
 print(f"\n완료: {OUT}")
