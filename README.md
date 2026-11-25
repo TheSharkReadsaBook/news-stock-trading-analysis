@@ -4,8 +4,9 @@
 
 - 대상: 삼성전자(005930), SK하이닉스(000660)
 - 단위: 회사 × 거래일, 약 1년
-- y: 개인 순매수 > 0 이면 1, 아니면 0
-- X: 장 전 뉴스(전날 15:30 ~ 당일 09:00)의 심리 점수 (FinBert 금융 감성, KOTE 긍정·부정 감정)
+- 종속변수: 순매수 여부 (개인 매수 금액 − 개인 매도 금액 > 0 이면 1, 아니면 0)
+- 독립변수: 장 전 뉴스(전날 15:30 ~ 당일 09:00)의 심리 3개 = 장 전 금융 감성(KR-FinBert-SC), 장 전 긍정감정·부정감정(KOTE)
+- 분석: 머신러닝 분류 5종(로지스틱·부스팅·랜덤포레스트·KNN·SVM)으로 예측 성능 평가
 
 ---
 
@@ -16,20 +17,19 @@
         │
         ▼
 [1] src/collect/embed_news.py     기사 접속 → 심리 점수 계산 (본문 저장 안 함)
-[2] src/collect/fetch_krx.py      KRX 개인 매매 (y) + 주가·시장 수익률 (통제변수)
+[2] src/collect/fetch_krx.py      KRX 투자자별 거래실적 (순매수 여부의 원자료)
         │  두 결과를 합침
         ▼
-[3] src/features/build_panel.py     기사를 장 전 / 장중으로 나눠 하루 단위로 합침
+[3] src/features/build_panel.py     기사를 장 전 / 장중으로 나눠 하루 단위로 합침 (모형에는 장 전만)
         ▼
-[4] src/analysis/model_ab.py       변수 구성 M0 / A 비교
-        ├─ src/analysis/robust_checks.py   추가 분석
-        └─ src/analysis/explain_pos.py     긍정감정 효과를 단순 비교로 확인 (선택)
+[4] src/analysis/eda.py            탐색적 데이터 분석
+    src/analysis/model_ab.py       머신러닝 분류 (장 전 뉴스 심리 -> 순매수 여부)
         ▼
 [5] src/dashboard/make_dashboard.py    대시보드 생성
 ```
 
 - 1, 2번은 서로 독립이라 순서 상관없음
-- 3~5번은 반드시 이 순서 (robust_checks, explain_pos 는 3번 이후 아무 때나)
+- 3~5번은 반드시 이 순서
 
 ---
 
@@ -44,10 +44,10 @@ capstone/
 │   ├─ paths.py          폴더 위치 (공통, 직접 실행 X)
 │   ├─ collect/          ① 수집: embed_news, news_body_stats, fetch_krx
 │   ├─ features/         ② 분석표 만들기: build_panel
-│   ├─ analysis/         ③ 분석: eda, model_ab, robust_checks, explain_pos
+│   ├─ analysis/         ③ 분석: eda, model_ab
 │   └─ dashboard/        ④ 대시보드: make_dashboard
 ├─ data/
-│   ├─ raw/              받은 그대로 (bq-results-*.json, krx_investor_trading.csv, krx_prices.csv)
+│   ├─ raw/              받은 그대로 (bq-results-*.json, krx_investor_trading.csv)
 │   ├─ crawl/            기사 크롤링 결과 (기사별 점수, 수집 로그, 약관 판정)
 │   └─ processed/        분석용으로 만든 표 (panel, 컬럼 설명, 기사 배정)
 ├─ results/              모델 결과, dashboard.html
@@ -65,12 +65,10 @@ capstone/
 |---|---|
 | `collect/embed_news.py` | 기사 목록을 읽고 기사마다 접속해 심리 점수 계산. 본문은 메모리에서만 쓰고 버림 |
 | `collect/news_body_stats.py` | 직접 실행 X. robots.txt 확인, 약관 자동판정, 요청 간격(5초) 등 `embed_news.py`가 가져다 쓰는 기능 |
-| `collect/fetch_krx.py` | KRX에서 ① 투자자별 거래실적(개인 매수·매도·순매수 → y), ② 종목 종가·수익률과 시장 수익률(KODEX 200 ETF → 통제변수)을 한 번에 수집 |
+| `collect/fetch_krx.py` | KRX 투자자별 거래실적(개인 매수·매도·순매수 금액) 수집 |
 | `features/build_panel.py` | 기사 시각으로 장 전 / 장중 / 장중 시황 기사 구분, 회사 × 날짜 표 생성 |
-| `analysis/eda.py` | 탐색적 데이터 분석 (results/eda/): 중복·결측 점검, 범주형·수치형 요약, 이상값(IQR·z), 변수별 히스토그램·박스플롯, 추이·상관 그래프 |
-| `analysis/model_ab.py` | 변수 구성 M0(통제변수)·A(+장 전 뉴스) 비교. 로지스틱 계수(Driscoll-Kraay 표준오차), 시간 순서 5분할·75/25 테스트의 분류 평가지표(혼동행렬, 정확도, 정밀도, 재현율, F1, ROC-AUC), 분류 모델 5종(로지스틱·부스팅·랜덤포레스트·KNN·SVM) |
-| `analysis/robust_checks.py` | 추가 분석(강건성 검정): 상관·VIF, 하나씩 넣기, 묶음별 예측 성능(ROC-AUC), 추가 분석용 종속변수 회귀, 회사별, 기사 충분한 날만, 조건 바꾸기(기사 수 원값·윈저화·급등락 기간 제외·월 더미·장중 뉴스 통제·날짜 군집 SE) |
-| `analysis/explain_pos.py` | 긍정감정 수준별 개인 순매수일 비율, 금융 감성 × 긍정감정 2×2 비교 (화면 출력만) |
+| `analysis/eda.py` | 탐색적 데이터 분석 (results/eda/): 중복·결측 점검, 범주형·수치형 요약, 이상값(IQR), 히스토그램·상자그림, 추이·상관 그래프, 기사 시각 분포 |
+| `analysis/model_ab.py` | 장 전 금융 감성·긍정감정·부정감정으로 순매수 여부를 예측하는 분류 모델 5종(로지스틱·부스팅·랜덤포레스트·KNN·SVM). 시간 순서 5분할·75/25 테스트의 분류 평가지표(혼동행렬, 정확도, 정밀도, 재현율, F1, ROC-AUC), ROC-AUC 신뢰구간 |
 | `dashboard/make_dashboard.py` | 결과를 하나의 HTML 대시보드로 생성 |
 | `paths.py` | 직접 실행 X. 폴더 위치(data/raw, data/processed, results)를 정함 |
 
@@ -89,13 +87,10 @@ capstone/
 | `news_log.csv` | data/crawl | embed_news | 기사마다 성공 / 건너뜀과 이유 |
 | `terms_decisions.csv` | data/crawl | embed_news | 언론사별 약관 판정 (허용 / 금지 / 확인불가) |
 | `krx_investor_trading.csv` | data/raw | fetch_krx | ★ 투자자별 매수·매도·순매수 금액 (KRX 원값 그대로) |
-| `krx_prices.csv` | data/raw | fetch_krx | ★ 종가, 거래량, 시장(KODEX 200) 종가 (원값 그대로) |
-| `panel.csv` | data/processed | build_panel | ★ 분석용 최종 표 (회사 × 거래일). 파생변수는 모두 여기서 계산: 식별 → y → 장 전 뉴스 → 장중 뉴스 → 통제변수 순 |
+| `panel.csv` | data/processed | build_panel | ★ 분석용 최종 표 (회사 × 거래일). 파생변수는 모두 여기서 계산: 식별 → 종속변수 → 장 전 뉴스 → 장중 뉴스(EDA용) → 모형 미사용 열 순 |
 | `panel_columns.csv` | data/processed | build_panel | panel.csv 컬럼 설명 (구분, 뜻, 계산식) |
 | `news_assigned.csv` | data/processed | build_panel | 기사별로 배정된 날짜·시간대 (확인용) |
-| `model_coef.csv` | results | model_ab | 뉴스 심리 1표준편차당 살 확률 변화(%p), p값 |
-| `model_compare.csv` | results | model_ab | 5분할 평균 ROC-AUC·F1, 테스트 분류 평가지표·혼동행렬, AUC 차이 신뢰구간 |
-| `robust_checks.csv` | results | robust_checks | 추가 분석 계수·p값 전체 |
+| `model_compare.csv` | results | model_ab | 5분할 평균 ROC-AUC·F1, 테스트 분류 평가지표·혼동행렬, ROC-AUC 신뢰구간 |
 | `dashboard.html` | results | make_dashboard | 브라우저로 여는 대시보드 |
 | `*.bak` | data/crawl | embed_news, build_panel | CSV 자동 수정 전 백업. 문제 없으면 삭제 가능 |
 
@@ -112,7 +107,7 @@ pip install -r requirements.txt
 PowerShell:
 ```powershell
 $env:CONTACT_EMAIL="본인이메일@example.com"   # 기사 수집 시 연락처 (필수)
-$env:KRX_ID="KRX 아이디"                      # 개인 매매·주가 수집용
+$env:KRX_ID="KRX 아이디"                      # 투자자별 거래실적 수집용
 $env:KRX_PW="KRX 비밀번호"
 ```
 
@@ -129,12 +124,10 @@ export KRX_PW="..."
 
 ```bash
 python src/collect/embed_news.py --cap 10 --n 10000   # data/raw 의 최신 bq-results-*.json 자동 사용
-python src/collect/fetch_krx.py            # --only trading 또는 --only prices 로 하나만 받기 가능
+python src/collect/fetch_krx.py
 python src/features/build_panel.py
 python src/analysis/eda.py               # 탐색적 데이터 분석 (표 + 그래프)
-python src/analysis/model_ab.py
-python src/analysis/robust_checks.py        # 추가 분석
-python src/analysis/explain_pos.py          # 선택: 긍정감정 효과 단순 비교
+python src/analysis/model_ab.py          # 머신러닝 분류
 python src/dashboard/make_dashboard.py
 ```
 
@@ -146,7 +139,7 @@ python src/dashboard/make_dashboard.py
 - 1년 치 `--cap 10` 기준 약 1만 건, 시간당 약 450건
 - 중간에 멈춰도 다시 실행하면 이미 받은 기사는 건너뛰고 이어서 진행
 - `model_ab.py`는 거래일 30일 미만이면 자동으로 멈춤
-- 모델을 다시 돌리기 전 이전 `model_coef.csv`, `model_compare.csv`는 지우는 것이 안전
+- 예전 버전에서 만든 `results/model_coef.csv`, `results/robust_checks.csv`는 더 쓰지 않으므로 지워도 됨
 
 ### 분석 설정 (`src/features/build_panel.py` 윗부분)
 
@@ -154,12 +147,12 @@ python src/dashboard/make_dashboard.py
 |---|---|---|
 | `KOTE_MODE` | `"group"` (기본) | 긍정감정 = (기대감 + 안심/신뢰) ÷ 2, 부정감정 = (불안/걱정 + 공포/무서움) ÷ 2. 감정끼리 상관이 높아(0.94, 0.87) 묶어 씀 |
 | | `"each"` | 감정 4개를 따로 씀 |
-| `NO_NEWS` | `"drop"` (주 분석) | 장 전 기사가 없는 날 제외 |
+| `NO_NEWS` | `"drop"` (기본) | 장 전 기사가 없는 날 제외 |
 | | `"zero"` | 기사 없는 날 심리 점수를 0으로 채우고 has_news=0 표시 |
 
 ## 주요 결과
 
-- 최종 수집 자료로 재분석 후 기재 (`docs/` 의 보고서 8장)
+- 바뀐 분석 설계로 다시 실행한 뒤 기재
 
 ---
 
@@ -189,7 +182,7 @@ WHERE _PARTITIONTIME BETWEEN TIMESTAMP('2025-11-01') AND TIMESTAMP('2026-11-21')
 4. 요청마다 연구용 봇 표시와 연락처 이메일 포함
 5. 요청 사이 5초 대기, 로그인·유료벽 우회 없음
 
-## GitHub에 올리지 않는 것
+## GitHub에 올리는 것 / 올리지 않는 것
 
-- `data/`, `results/`, `*.csv`, `*.json`, `*.xlsx` (데이터)
-- 아이디·비밀번호·이메일 등 개인정보 (환경변수로만 사용)
+- 올림: 코드, `data/`, `results/` (자료와 결과도 함께 관리)
+- 올리지 않음: `.env`, 아이디·비밀번호·이메일 등 개인정보 (환경변수로만 사용), 가상환경(`.venv/`)

@@ -1,9 +1,6 @@
 """
 fetch_krx.py
-한국거래소(KRX) 데이터를 pykrx로 한 번에 받는다. (예전 fetch_individual.py + fetch_prices.py)
-
-  1) 투자자별 거래실적 -> y (개인 순매수)
-  2) 일별 주가         -> 통제변수 (전날 수익률)
+한국거래소(KRX) 투자자별 거래실적을 pykrx로 받는다. -> 종속변수 순매수 여부(buy)의 원자료
 
 준비
   pip install pykrx pandas
@@ -13,13 +10,14 @@ fetch_krx.py
 실행
   python src/collect/fetch_krx.py                       <- 2025-10-01 ~ 오늘 (전날 값 계산용으로 한 달 앞부터)
   python src/collect/fetch_krx.py 20251001 20261120     <- 기간 지정
-  python src/collect/fetch_krx.py --only trading        <- 투자자별 거래실적만
-  python src/collect/fetch_krx.py --only prices         <- 주가만
 
-결과 (KRX에서 받은 값 그대로만 저장. 비율·수익률 같은 파생변수는 build_panel.py 에서 만든다)
+검산 (받을 때 화면에 출력)
+  1) 개인 매수 - 개인 매도 = 개인 순매수
+  2) 개인·외국인·기관·기타법인 순매수 합 = 0
+
+결과 (KRX에서 받은 값 그대로만 저장. 순매수 여부 같은 파생변수는 build_panel.py 에서 만든다)
   data/raw/krx_investor_trading.csv : company, date, 개인매수, 개인매도, 개인순매수, 전체매수,
                                             외국인순매수, 기관순매수, 기타법인순매수   (단위 원)
-  data/raw/krx_prices.csv           : company, date, close, volume, kospi_close
 """
 
 import argparse
@@ -31,8 +29,6 @@ import pandas as pd
 
 TICKERS = {"삼성전자": "005930", "SK하이닉스": "000660"}
 KINDS = {"매수": "매수", "매도": "매도", "순매수": None}      # pykrx on= 값 (None = 기본 = 순매수)
-KOSPI = "1001"
-MARKET_ETF = "069500"                                         # KODEX 200 (코스피 지수 대용)
 import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
@@ -49,7 +45,7 @@ def chunks(start, end, days=360):
         s = t + pd.Timedelta(days=1)
 
 
-# ================================================================ 1) 투자자별 거래실적 -> y
+# ================================================================ 투자자별 거래실적
 def fetch_trading(stock, ticker, on, start, end):
     parts = []
     for s, e in chunks(start, end):
@@ -68,7 +64,7 @@ def fetch_trading(stock, ticker, on, start, end):
 
 
 def get_individual(stock, start, end):
-    print("\n[1/2] 투자자별 거래실적")
+    print("\n투자자별 거래실적")
     ys = []
     for name, tk in TICKERS.items():
         got = {}
@@ -92,8 +88,19 @@ def get_individual(stock, start, end):
             if col in got["순매수"].columns:
                 y[new] = got["순매수"][col]
 
+        # 검산 1: 개인 매수 - 개인 매도 = 개인 순매수
         bad = ((y["개인매수"] - y["개인매도"] - y["개인순매수"]).abs() > 1).sum()
-        print(f"  검산(개인 매수-매도 = 순매수) 불일치: {bad}일 / {len(y)}일")
+        print(f"  검산 1 (개인 매수 - 매도 = 개인 순매수) 불일치: {bad}일 / {len(y)}일")
+        # 검산 2: 개인 + 외국인 + 기관 + 기타법인 순매수 합 = 0 (누군가 산 만큼 누군가 판다)
+        four = ["개인순매수", "외국인순매수", "기관순매수", "기타법인순매수"]
+        if all(c in y.columns for c in four):
+            total = y[four].sum(axis=1)
+            tol = (got["매수"]["전체"] * 1e-6).clip(lower=10)       # 반올림 오차 허용 (거래대금의 0.0001%, 최소 10원)
+            bad2 = (total.abs() > tol).sum()
+            print(f"  검산 2 (개인·외국인·기관·기타법인 순매수 합 = 0) 불일치: {bad2}일 / {len(y)}일"
+                  + (f"  [주의] 최대 차이 {total.abs().max():,.0f}원" if bad2 else ""))
+        else:
+            print(f"  검산 2 건너뜀: 칸이 없음 {[c for c in four if c not in y.columns]}")
         y.insert(0, "company", name)
         ys.append(y.reset_index())
 
@@ -106,61 +113,11 @@ def get_individual(stock, start, end):
         print("  [주의] 개인매수가 전체매수보다 큰 날이 있습니다. '전체' 칸 의미를 확인하세요.")
 
 
-# ================================================================ 2) 주가 -> 통제변수
-def get_market_index(stock, start, end):
-    """코스피 지수. pykrx 지수 함수가 '지수명' 오류를 내는 경우가 있어 순서대로 시도하고,
-       안 되면 KODEX 200 ETF 종가를 시장 대용으로 쓴다."""
-    tries = [
-        ("코스피 지수", lambda: stock.get_index_ohlcv(start, end, KOSPI, name_display=False)),
-        ("코스피 지수", lambda: stock.get_index_ohlcv_by_date(start, end, KOSPI, name_display=False)),
-        ("KODEX 200 ETF(069500) - 코스피200 대용", lambda: stock.get_market_ohlcv(start, end, MARKET_ETF)),
-        ("KODEX 200 ETF(069500) - 코스피200 대용", lambda: stock.get_etf_ohlcv_by_date(start, end, MARKET_ETF)),
-    ]
-    for label, fn in tries:
-        try:
-            df = fn()
-            time.sleep(SLEEP)
-            if df is not None and len(df) and "종가" in df.columns:
-                return df, label
-        except Exception as e:
-            print(f"  ({label} 시도 실패: {e.__class__.__name__} {str(e)[:60]})")
-            time.sleep(SLEEP)
-    sys.exit("[멈춤] 코스피도 ETF 대용도 못 받았습니다. KRX_ID, KRX_PW 설정이 필요할 수 있습니다.")
-
-
-def get_prices(stock, start, end):
-    print("\n[2/2] 주가 (통제변수)")
-    k, source = get_market_index(stock, start, end)
-    k = k[["종가"]].rename(columns={"종가": "kospi_close"})
-    print(f"  시장 지표: {source}, {len(k)}일")
-
-    rows = []
-    for name, tk in TICKERS.items():
-        p = stock.get_market_ohlcv(start, end, tk)
-        time.sleep(SLEEP)
-        if p is None or p.empty:
-            sys.exit(f"[멈춤] {name} 주가가 비었습니다.")
-        p = p[["종가", "거래량"]].rename(columns={"종가": "close", "거래량": "volume"})
-        p = p.join(k, how="left")
-        p.insert(0, "company", name)
-        rows.append(p)
-        print(f"  {name}: {len(p)}일")
-
-    df = pd.concat(rows)
-    df.index = pd.to_datetime(df.index)
-    df.index.name = "date"
-    df = df.reset_index()
-    df["date"] = df["date"].dt.strftime("%Y-%m-%d")
-    df.to_csv(RAW / "krx_prices.csv", index=False, encoding="utf-8-sig")
-    print(f"  저장: {RAW / 'krx_prices.csv'}")
-
-
 # ================================================================ 실행
 def main():
-    ap = argparse.ArgumentParser(description="KRX 개인 매매(y)와 주가(통제변수) 수집")
+    ap = argparse.ArgumentParser(description="KRX 투자자별 거래실적 수집")
     ap.add_argument("start", nargs="?", default="20251001", help="시작일 YYYYMMDD")
     ap.add_argument("end", nargs="?", default=pd.Timestamp.today().strftime("%Y%m%d"), help="종료일 YYYYMMDD")
-    ap.add_argument("--only", choices=["trading", "prices", "y"], help="하나만 받기: trading(투자자별 거래실적) 또는 prices(주가)")
     args = ap.parse_args()
 
     try:
@@ -169,10 +126,7 @@ def main():
         sys.exit("pip install pykrx 를 먼저 하세요.")
 
     print(f"기간: {args.start} ~ {args.end}")
-    if args.only in (None, "trading", "y"):
-        get_individual(stock, args.start, args.end)
-    if args.only in (None, "prices"):
-        get_prices(stock, args.start, args.end)
+    get_individual(stock, args.start, args.end)
     print("\n완료")
 
 

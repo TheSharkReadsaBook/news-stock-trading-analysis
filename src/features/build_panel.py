@@ -1,22 +1,20 @@
 """
 build_panel.py
-기사 점수(news_scores.csv) + 투자자별 거래실적(krx_investor_trading.csv) + 주가(krx_prices.csv)를
+기사 점수(news_scores.csv) + 투자자별 거래실적(krx_investor_trading.csv)을
 '회사 x 거래일' 한 줄로 합친다.
 
-  모델 A용 장 전 뉴스  : (전 거래일 15:30, 당일 09:00]   예) 월요일 = 금 15:30 ~ 월 09:00
-  모델 B용 장중 뉴스   : [당일 09:00, 15:30]  단, 제목이 시황 기사(특징주, 급락, 순매수 …)인 것은 뺀다
-  y                   : 당일 개인순매수 > 0 이면 1 (샀다), 아니면 0 (팔았다)
-  통제변수            : 전일 수익률, 전일 코스피 수익률, 전일 개인 매수 여부, 전일 net_ratio, 회사, 요일
+  장 전 뉴스 (모형에 사용) : (전 거래일 15:30, 당일 09:00]   예) 월요일 = 금 15:30 ~ 월 09:00
+  장중 뉴스 (EDA 그림용)   : [당일 09:00, 15:30]  단, 제목이 시황 기사(특징주, 급락, 순매수 …)인 것은 뺀다
+  순매수 여부 (buy)        : 당일 개인 매수 금액 - 개인 매도 금액 > 0 이면 1, 아니면 0
 
 준비
   data/crawl/news_scores.csv        <- embed_news.py   기사별 점수
   data/raw/krx_investor_trading.csv <- fetch_krx.py  투자자별 매수·매도·순매수 금액 (원, 받은 그대로)
-  data/raw/krx_prices.csv           <- fetch_krx.py  종가, 거래량, 시장(KODEX 200) 종가 (받은 그대로)
 
 파생변수는 모두 여기서 만든다
-  y      : buy, net_ratio, buy_intensity
-  X      : pre_* (장 전 뉴스), intra_* (장중 뉴스)
-  통제   : buy_lag1, net_ratio_lag1, ret_lag1, kospi_ret_lag1, is_hynix, dow_*
+  종속변수 : buy (모형에 사용), net_ratio·buy_intensity (EDA 참고용)
+  독립변수 : pre_* (장 전 뉴스 심리, 모형에 사용), intra_* (장중 뉴스 심리, EDA 참고용)
+  기타     : buy_lag1, net_ratio_lag1, is_hynix, dow_* (모형에 쓰지 않음. 첫 거래일 제외와 EDA 참고용으로만 남김)
 
 실행
   python src/features/build_panel.py
@@ -46,13 +44,13 @@ OPEN, CLOSE = "09:00", "15:30"
 # 사용할 KOTE 감정 (미정 -> 일단 투자 심리와 가까운 4개. 바꾸려면 여기만 수정)
 KOTE_USE = ["불안/걱정", "공포/무서움", "기대감", "안심/신뢰"]
 # 감정 변수 쓰는 방식
-#   "group": 서로 많이 겹치는 감정을 묶어 2개로 (기대감-안심 상관 0.94, 불안-공포 0.87 이라 따로 넣으면 계수가 불안정)
+#   "group": 서로 많이 겹치는 감정을 묶어 2개로 (기사 단위 상관 기대감-안심 0.84, 불안-공포 0.80 (check_time.py) 이라 따로 넣으면 계수가 불안정)
 #   "each" : KOTE_USE 4개를 따로
 KOTE_MODE = "group"
 KOTE_GROUPS = {"긍정감정": ["기대감", "안심/신뢰"],
                "부정감정": ["불안/걱정", "공포/무서움"]}
 
-# 장중 시황 기사(매매·주가 움직임을 보도한 기사) 제목 표현 -> 모델 B 장중 뉴스에서 제외
+# 장중 시황 기사(매매·주가 움직임을 보도한 기사) 제목 표현 -> 장중 뉴스에서 제외
 MARKET_REPORT = r"특징주|급등|급락|강세|약세|상승세|하락세|상승 마감|하락 마감|장중|마감|순매수|순매도|주가|시총|신고가|신저가|[0-9.]+%\s*(?:↑|↓|상승|하락|올라|내려)"
 
 # 뉴스 없는 날 처리: "zero" = 감성 0 + has_news 표시 / "drop" = 그날 제외 (미정)
@@ -121,24 +119,34 @@ def parse_ts(series, tz_naive):
     return out
 
 
+def pub_midnight(pub):
+    """발행 시각이 적힌 숫자 그대로 00:00:00 인지 (날짜만 있고 시각은 없는 값). 시간대를 바꾸기 전 값으로 판단."""
+    wall = parse_ts(pub, "UTC").dt.tz_convert("UTC")              # 적힌 숫자 그대로의 시각
+    return wall.notna() & (wall.dt.hour == 0) & (wall.dt.minute == 0) & (wall.dt.second == 0)
+
+
 def choose_pubts_tz(pub, seen):
-    """pubts 시간대를 모르므로: 게재 시각이 GDELT 발견 시각보다 늦으면 말이 안 된다는 점으로 판단."""
+    """pubts 시간대를 모르므로 GDELT 발견 시각과 비교해 정한다.
+    - 날짜만 있는 값(00:00:00)은 실제 시각이 아니므로 비교에서 뺀다.
+    - 발행이 발견보다 늦으면 말이 안 되므로 그런 비율이 낮은 쪽, 같으면 발견까지 걸린 시간이 짧은 쪽을 고른다.
+      (GDELT 는 보통 몇 분~몇 시간 안에 기사를 발견한다)"""
+    real = ~pub_midnight(pub)
     res = {}
     for tz in ["Asia/Seoul", "UTC"]:
-        p = parse_ts(pub, tz)
+        p = parse_ts(pub, tz).where(real)
         lag = (seen - p).dt.total_seconds() / 3600
         ok = lag.notna()
         if ok.sum() == 0:
             return "Asia/Seoul", None
         res[tz] = {"게재>발견(말 안 됨) 비율": round((lag[ok] < -0.25).mean(), 3),
                    "지연 중앙값(시간)": round(lag[ok].median(), 2), "n": int(ok.sum())}
-    print("  pubts 시간대 점검:", res)
-    best = min(res, key=lambda k: (res[k]["게재>발견(말 안 됨) 비율"], abs(res[k]["지연 중앙값(시간)"])))
+    print("  pubts 시간대 점검 (00:00:00 값 제외):", res)
+    best = min(res, key=lambda k: (round(res[k]["게재>발견(말 안 됨) 비율"], 2), abs(res[k]["지연 중앙값(시간)"])))
     if res[best]["게재>발견(말 안 됨) 비율"] > 0.2:
         # 어느 쪽으로 봐도 게재 시각이 발견 시각보다 늦은 기사가 많음 -> pubts 를 믿을 수 없음
         print("  -> pubts 가 어느 시간대로 봐도 앞뒤가 안 맞는 기사가 20% 이상이라 쓰지 않고, 모두 DATE(GDELT 발견 시각)를 씁니다.")
         return None, res
-    print(f"  -> pubts 를 {best} 로 간주합니다. (위 비율이 0에 가까운 쪽)")
+    print(f"  -> pubts 를 {best} 로 간주합니다. (말 안 되는 비율이 낮고, 발견까지 걸린 시간이 짧은 쪽)")
     return best, res
 
 
@@ -161,30 +169,6 @@ def assign_window(ts, days):
     return day_out, win_out
 
 
-def count_all_news(days, tz):
-    """기사 수(관심도)는 점수를 매긴 일부가 아니라 BigQuery 기사 목록 전체에서 센다 (본문 접속 없음, 목록만 읽음)."""
-    cands = sorted(RAW.glob("bq-results-*.json"), key=lambda p: p.stat().st_mtime)
-    if not cands:
-        print("  [주의] data/raw 에 bq-results-*.json 이 없어 기사 수는 점수를 매긴 기사 수로 대신합니다.")
-        return None
-    p = cands[-1]
-    keep = {"url": str, "title": str, "pubts": str, "DATE": str}
-    try:
-        b = pd.read_json(p, dtype=keep, encoding="utf-8-sig", convert_dates=False, keep_default_dates=False)
-    except ValueError:
-        b = pd.read_json(p, lines=True, dtype=keep, encoding="utf-8-sig", convert_dates=False, keep_default_dates=False)
-    b["title"] = b["title"].fillna("").astype(str).map(html.unescape)
-    seen = parse_ts(b["DATE"], "UTC")
-    pub = parse_ts(b["pubts"], tz) if tz and "pubts" in b else pd.Series(pd.NaT, index=b.index, dtype="datetime64[ns, Asia/Seoul]")
-    pub[pub.notna() & (pub.dt.hour == 0) & (pub.dt.minute == 0) & (pub.dt.second == 0)] = pd.NaT
-    b["trade_date"], b["window"] = assign_window(pub.fillna(seen), days)
-    b.loc[(b["window"] == "intra") & b["title"].str.contains(MARKET_REPORT, regex=True), "window"] = "intra_report"
-    b["company"] = [companies(t) for t in b["title"]]
-    b = b.explode("company").dropna(subset=["company", "trade_date"]).drop_duplicates(["url", "company"])
-    print(f"  기사 수(n_news): {p.name} 의 전체 기사 {len(b):,}건(기사 x 회사)에서 셈")
-    return b.groupby(["company", "trade_date", "window"]).size()
-
-
 SAMSUNG_RE = r"삼성전자|삼전|\d+\s*만\s*전자|Samsung\s*Elec"          # embed_news.py 와 같은 패턴
 HYNIX_RE = r"하이닉스|하닉|(?<!피)닉스|hynix|Hynix|HYNIX"                 # 삼전닉스 -> 둘 다
 
@@ -205,34 +189,30 @@ def describe_columns(cols):
     fixed = {
         "company": ("식별", "종목", ""),
         "trade_date": ("식별", "거래일", ""),
-        "buy": ("y (주)", "개인이 순매수했으면 1, 아니면 0", "개인순매수 > 0"),
-        "net_ratio": ("y (보조)", "개인 거래가 사는 쪽으로 기운 정도 (-1~+1)", "(개인매수 - 개인매도) / (개인매수 + 개인매도)"),
-        "buy_intensity": ("y (강건성)", "그날 산 돈 중 개인 비중 (0~1)", "개인매수 / 전체매수"),
-        "buy_lag1": ("통제", "전 거래일 buy", ""),
-        "net_ratio_lag1": ("통제", "전 거래일 net_ratio", ""),
-        "ret_lag1": ("통제", "전 거래일 종목 수익률(%)", "종가 / 그 전날 종가 - 1"),
-        "kospi_ret_lag1": ("통제", "전 거래일 시장 수익률(%)", "KODEX 200 종가 기준"),
-        "is_hynix": ("통제", "SK하이닉스이면 1", ""),
+        "buy": ("종속변수", "순매수 여부: 개인이 순매수했으면 1, 아니면 0", "개인 매수 금액 - 개인 매도 금액 > 0"),
+        "net_ratio": ("EDA 참고", "순매수 비율 (-1~+1)", "(개인 매수 금액 - 개인 매도 금액) / (개인 매수 금액 + 개인 매도 금액)"),
+        "buy_intensity": ("EDA 참고", "매수 비중: 그날 전체 매수 금액 중 개인 비중 (0~1)", "개인 매수 금액 / 전체 매수 금액"),
+        "buy_lag1": ("모형 미사용", "전 거래일 순매수 여부", ""),
+        "net_ratio_lag1": ("모형 미사용", "전 거래일 순매수 비율", ""),
+        "is_hynix": ("모형 미사용", "SK하이닉스이면 1", ""),
     }
     feat = {"fb_net": ("금융 감성: 긍정 확률 - 부정 확률 (KR-FinBert-SC)", "기사별 값의 평균"),
-            "n_news": ("기사 수 = 보도량 (BigQuery 목록 전체 기준, 장중은 시황 기사 제외)", "점수는 이 중 최대 "
-                       f"{MAX_PER_WINDOW}건으로 계산"),
-            "has_news": ("점수를 매긴 기사가 1건 이상이면 1", "")}
+            "has_news": ("점수를 계산한 기사가 1건 이상이면 1", "")}
     rows = []
     for c in cols:
         if c in fixed:
             g, m, f = fixed[c]
         elif c.startswith("dow_"):
-            g, m, f = "통제", f"요일 더미 ({c[4:]}, 금요일 기준)", ""
+            g, m, f = "모형 미사용", f"요일 ({c[4:]})", ""
         elif c.startswith(("pre_", "intra_")):
             tag, name = c.split("_", 1)
-            g = "X 장 전 뉴스" if tag == "pre" else "X 장중 뉴스"
+            g = "독립변수 (장 전 뉴스)" if tag == "pre" else "EDA 참고 (장중 뉴스)"
             if name in feat:
                 m, f = feat[name]
             elif name.startswith("kote_"):
                 k = name[5:]
                 members = KOTE_GROUPS.get(k)
-                m = f"KOTE {k} 점수" + (f" ({' + '.join(members)} 평균)" if members else "")
+                m = f"{k}: KOTE " + (f"{' · '.join(members)} 점수 평균" if members else "점수")
                 f = "기사별 값의 평균"
             else:
                 m, f = name, ""
@@ -243,7 +223,7 @@ def describe_columns(cols):
 
 
 def main():
-    # KRX 원자료는 data/raw. 예전 위치·이름(data/processed/y_individual.csv, prices.csv)도 읽음
+    # KRX 원자료는 data/raw. 예전 위치·이름(data/processed/y_individual.csv)도 읽음
     def find(new, old):
         for p in (RAW / new, OUT / new, OUT / old):
             if p.exists():
@@ -254,7 +234,6 @@ def main():
     if not (CRAWL / "news_scores.csv").exists():
         sys.exit("[오류] data/crawl/news_scores.csv 가 없습니다. 먼저 python src/collect/embed_news.py")
     TRADING = find("krx_investor_trading.csv", "y_individual.csv")
-    PRICES = find("krx_prices.csv", "prices.csv")
     scores = CRAWL / "news_scores.csv"
     if "--snapshot" in sys.argv:
         # 수집이 돌고 있는 중에 분석할 때: 원본은 건드리지 않고 복사본을 읽는다
@@ -272,8 +251,7 @@ def main():
         if c in news.columns:
             news[c] = news[c].fillna("").astype(str).map(html.unescape)
     y = pd.read_csv(TRADING)
-    px = pd.read_csv(PRICES)
-    print(f"기사 {len(news):,}건, y {len(y):,}행, 주가 {len(px):,}행")
+    print(f"기사 {len(news):,}건, 투자자별 거래실적 {len(y):,}행")
 
     # 1) 기사 시각 (한국시간)
     seen = parse_ts(news["date_raw"], "UTC")                       # GDELT DATE 는 UTC
@@ -282,7 +260,7 @@ def main():
     pub = parse_ts(pub_col, tz) if tz else pd.Series(pd.NaT, index=news.index, dtype="datetime64[ns, Asia/Seoul]")
     # 발행 시각이 정확히 00:00:00 이면 '날짜만 있고 시각은 없는' 값으로 보고 쓰지 않는다
     # (그대로 쓰면 낮에 나온 기사도 전부 자정 = 장 전으로 잘못 배정됨)
-    midnight = pub.notna() & (pub.dt.hour == 0) & (pub.dt.minute == 0) & (pub.dt.second == 0)
+    midnight = pub.notna() & pub_midnight(pub_col)      # 시간대 변환 전 숫자로 판단 (UTC로 읽으면 00:00 이 09:00 이 되므로)
     if midnight.any():
         print(f"  발행 시각이 00:00:00 인 {midnight.sum()}건은 시각 정보가 없는 것으로 보고 GDELT 발견 시각을 씁니다.")
         pub[midnight] = pd.NaT
@@ -294,7 +272,9 @@ def main():
     days = sorted(y["date"].unique())
     news["trade_date"], news["window"] = assign_window(news["ts"], days)
     news["market_report"] = news["title"].fillna("").str.contains(MARKET_REPORT, regex=True)
+    # 시황 기사(주가·매매 결과를 보도한 기사)는 장 전·장중 모두 뺀다 (전날 장 마감 시황이 오늘 장 전에 섞이지 않게)
     news.loc[(news["window"] == "intra") & news["market_report"], "window"] = "intra_report"
+    news.loc[(news["window"] == "pre") & news["market_report"], "window"] = "pre_report"
     t2 = news["title_gdelt"].fillna("") if "title_gdelt" in news.columns else ""
     news["companies"] = [companies(x, y) for x, y in zip(news["title"].fillna(""), t2 if len(t2) else [""] * len(news))]
     news = news.explode("companies").rename(columns={"companies": "company"})
@@ -338,38 +318,24 @@ def main():
         a = g[list(feat_cols)].mean().rename(columns={c: f"{tag}_{v}" for c, v in feat_cols.items()})
         a[f"{tag}_n_used"] = g.size()                  # 점수를 계산한 기사 수 (최대 MAX_PER_WINDOW) -> has_news 판단용
         agg[tag] = a
-    n_all = count_all_news(days, tz)                  # 실제 보도량 -> n_news
 
-    # 4) 파생변수: y (원자료 금액으로 계산)
+    # 4) 파생변수: 순매수 여부 등 (원자료 금액으로 계산)
     y = y.sort_values(["company", "date"]).copy()
-    y["buy"] = (y["개인순매수"] > 0).astype(int)                                       # 주 y
-    y["net_ratio"] = (y["개인매수"] - y["개인매도"]) / (y["개인매수"] + y["개인매도"])  # 보조 y
-    y["buy_intensity"] = y["개인매수"] / y["전체매수"]                                  # 강건성 y
-    #    통제변수: 전 거래일 값
+    y["buy"] = (y["개인순매수"] > 0).astype(int)                                       # 종속변수
+    y["net_ratio"] = (y["개인매수"] - y["개인매도"]) / (y["개인매수"] + y["개인매도"])  # EDA 참고
+    y["buy_intensity"] = y["개인매수"] / y["전체매수"]                                  # EDA 참고
+    #    전 거래일 값 (모형에는 쓰지 않음. 전 거래일이 없는 첫 거래일을 빼는 기준)
     y["buy_lag1"] = y.groupby("company")["buy"].shift(1)
     y["net_ratio_lag1"] = y.groupby("company")["net_ratio"].shift(1)
-    px = px.sort_values(["company", "date"]).copy()
-    px["ret"] = px.groupby("company")["close"].pct_change() * 100                        # 종목 일별 수익률(%)
-    px["kospi_ret"] = px.groupby("company")["kospi_close"].pct_change() * 100            # 시장 일별 수익률(%)
-    px["ret_lag1"] = px.groupby("company")["ret"].shift(1)
-    px["kospi_ret_lag1"] = px.groupby("company")["kospi_ret"].shift(1)
-    panel = y[["company", "date", "buy", "net_ratio", "buy_intensity", "buy_lag1", "net_ratio_lag1"]].merge(
-        px[["company", "date", "ret_lag1", "kospi_ret_lag1"]], on=["company", "date"], how="left")
+    panel = y[["company", "date", "buy", "net_ratio", "buy_intensity", "buy_lag1", "net_ratio_lag1"]]
     panel = panel.rename(columns={"date": "trade_date"})
     for tag in ["pre", "intra"]:
         panel = panel.merge(agg[tag].reset_index(), on=["company", "trade_date"], how="left")
-        n, used = f"{tag}_n_news", f"{tag}_n_used"
+        used = f"{tag}_n_used"
         panel[used] = panel[used].fillna(0)
         panel[f"{tag}_has_news"] = (panel[used] > 0).astype(int)   # 점수 매긴 기사가 있는 날
-        if n_all is not None:
-            cnt = n_all.rename(n).reset_index()
-            cnt = cnt[cnt["window"] == tag].drop(columns="window")
-            panel = panel.merge(cnt, on=["company", "trade_date"], how="left")
-            panel[n] = panel[n].fillna(0).astype(int)
-        else:
-            panel[n] = panel[used]
         panel = panel.drop(columns=[used])
-        cols = [c for c in panel.columns if c.startswith(f"{tag}_") and c not in (n, f"{tag}_has_news")]
+        cols = [c for c in panel.columns if c.startswith(f"{tag}_") and c != f"{tag}_has_news"]
         panel[cols] = panel[cols].fillna(0.0)          # 뉴스 없는 날 = 감성 0(중립)
     panel["is_hynix"] = (panel["company"] == "SK하이닉스").astype(int)
     wd = pd.to_datetime(panel["trade_date"]).dt.dayofweek
@@ -377,7 +343,7 @@ def main():
         panel[f"dow_{nm}"] = (wd == d).astype(int)
 
     before = len(panel)
-    panel = panel.dropna(subset=["buy_lag1", "net_ratio_lag1", "ret_lag1", "kospi_ret_lag1"])
+    panel = panel.dropna(subset=["buy_lag1", "net_ratio_lag1"])
     n_lag = before - len(panel)
     n_nonews = 0
     if NO_NEWS == "drop":
@@ -393,14 +359,14 @@ def main():
     if "--news-period" in sys.argv and len(nd):
         panel = panel[(panel["trade_date"] >= nd.min()) & (panel["trade_date"] <= nd.max())]
         print(f"  --news-period: 기사가 있는 기간으로 줄임 -> {len(panel)}행")
-    print(f"  개인이 산 날 비율: {panel['buy'].mean():.1%}   장 전 뉴스 있는 날: {panel['pre_has_news'].mean():.1%}")
+    print(f"  순매수일 비율: {panel['buy'].mean():.1%}   장 전 뉴스 있는 날: {panel['pre_has_news'].mean():.1%}")
     if panel["pre_has_news"].mean() < 0.3:
         print("  [주의] 장 전 뉴스가 있는 날이 30% 미만입니다. 대부분의 날이 '뉴스 없음'이라 모델 결과에 의미가 약합니다.\n"
               "         기사를 더 수집하거나, 'python src/features/build_panel.py --news-period' 로 기사가 있는 기간만 분석하세요.")
-    # 컬럼 순서: 식별 -> y -> 장 전 뉴스 -> 장중 뉴스 -> 통제변수
+    # 컬럼 순서: 식별 -> 종속변수 -> 장 전 뉴스 -> 장중 뉴스 -> 모형 미사용 열
     pre_c = [c for c in panel.columns if c.startswith("pre_")]
     intra_c = [c for c in panel.columns if c.startswith("intra_")]
-    ctrl_c = ["buy_lag1", "net_ratio_lag1", "ret_lag1", "kospi_ret_lag1", "is_hynix", "dow_mon", "dow_tue", "dow_wed", "dow_thu"]
+    ctrl_c = ["buy_lag1", "net_ratio_lag1", "is_hynix", "dow_mon", "dow_tue", "dow_wed", "dow_thu"]
     order = ["company", "trade_date", "buy", "net_ratio", "buy_intensity"] + pre_c + intra_c + ctrl_c
     panel = panel[order]
     panel.to_csv(OUT / "panel.csv", index=False, encoding="utf-8-sig")
