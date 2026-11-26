@@ -6,7 +6,9 @@ cluster.py
   목표변수  : 쓰지 않음 (비지도 학습). 순매수 여부는 묶은 뒤 군집별로 비교만 함
   표준화    : 세 변수의 크기가 달라(금융 감성 표준편차 0.20, 부정감정 0.04) 평균 0, 표준편차 1로 맞춘 뒤 묶음
               예측 모형이 아니라 탐색용이므로 전체 517행으로 맞춤
-  군집 수 k : 2, 3, 4를 모두 실행 (k를 고르는 방법은 강의 자료에 없어 따로 고르지 않음)
+  군집 수 k : 2, 3, 4를 모두 실행
+  실루엣 계수: k = 2 ~ 8 마다 계산해 비교 (군집 수를 고르는 참고값, 강의 자료 밖 방법)
+              한 날이 자기 군집 안의 다른 날과는 가깝고 다른 군집과는 먼 정도. -1 ~ 1, 클수록 잘 나뉨
   군집 번호 : 군집 중심의 장 전 금융 감성이 낮은 순서로 1, 2, 3, ...
 
 실행
@@ -16,6 +18,7 @@ cluster.py
   cluster_summary.csv : k·군집별 날 수, 세 변수 평균(원래 단위), 순매수일 수·비율
   cluster_days.csv    : 회사·날짜별 군집 번호 (k = 2, 3, 4)
   cluster_scatter.png : 장 전 금융 감성(가로) × 장 전 부정감정(세로), 색 = 군집, × = 군집 중심
+  cluster_silhouette.csv / .png : k = 2 ~ 8 실루엣 계수
 """
 import sys
 import sys as _sys
@@ -30,11 +33,13 @@ from matplotlib import font_manager as fm
 import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 
 OUT = RES / "cluster"
 OUT.mkdir(parents=True, exist_ok=True)
 KS = [2, 3, 4]
+KS_SIL = list(range(2, 9))   # 실루엣 계수를 비교할 k
 SEED = 42
 FEATURES = {"pre_fb_net": "장 전 금융 감성",
             "pre_kote_긍정감정": "장 전 긍정감정",
@@ -100,7 +105,26 @@ def main():
     summ.to_csv(OUT / "cluster_summary.csv", index=False, encoding="utf-8-sig")
     days.drop(columns="buy").to_csv(OUT / "cluster_days.csv", index=False, encoding="utf-8-sig")
     print(summ.round(3).to_string(index=False))
-    print(f"\n저장: {OUT / 'cluster_summary.csv'}, {OUT / 'cluster_days.csv'}, {OUT / 'cluster_scatter.png'}")
+    # 실루엣 계수 (k = 2 ~ 8, 같은 표준화 자료·같은 설정)
+    sil = pd.DataFrame([{"k": k, "실루엣 계수": silhouette_score(Z, KMeans(n_clusters=k, n_init=10, random_state=SEED).fit_predict(Z))}
+                        for k in KS_SIL])
+    sil.to_csv(OUT / "cluster_silhouette.csv", index=False, encoding="utf-8-sig")
+    best = int(sil.loc[sil["실루엣 계수"].idxmax(), "k"])
+    print("\n=== 실루엣 계수 (클수록 군집이 잘 나뉨) ===")
+    print(sil.round(3).to_string(index=False))
+    print(f"  가장 큰 k = {best}")
+    fig, ax = plt.subplots(figsize=(6.5, 3.6))
+    ax.plot(sil["k"], sil["실루엣 계수"], color=COLORS[0], marker="o", lw=2, zorder=3)
+    ax.scatter([best], [sil["실루엣 계수"].max()], s=110, facecolor="none", edgecolor=COLORS[1], lw=2, zorder=4)
+    for k, v in zip(sil["k"], sil["실루엣 계수"]):
+        ax.text(k, v + 0.006, f"{v:.3f}", ha="center", fontsize=8.5, color=INK)
+    ax.set_xticks(KS_SIL); ax.set_xlabel("군집 수 k", fontsize=9, color=MUTED); ax.set_ylabel("실루엣 계수", fontsize=9, color=MUTED)
+    style(ax)
+    fig.suptitle(f"k-평균 군집 수별 실루엣 계수 (주황 원 = 가장 큰 k = {best})", x=0.01, ha="left", fontsize=11.5, color=INK)
+    fig.tight_layout(); fig.savefig(OUT / "cluster_silhouette.png", dpi=200); plt.close(fig)
+
+    print(f"\n저장: {OUT / 'cluster_summary.csv'}, {OUT / 'cluster_days.csv'}, {OUT / 'cluster_scatter.png'}, "
+          f"{OUT / 'cluster_silhouette.csv'}, {OUT / 'cluster_silhouette.png'}")
 
 
 if __name__ == "__main__":
