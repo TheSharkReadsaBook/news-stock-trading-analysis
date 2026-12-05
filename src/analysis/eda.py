@@ -360,7 +360,7 @@ if asg is not None and scf.exists():
                 if len(a) == 0:
                     news9.append({**base_row, "기사 점수": None, "기사 제목": "(기사 없음)", "url": ""})
                 for x in a.itertuples():
-                    news9.append({**base_row, "기사 점수": round(getattr(x, acol), 4), "기사 제목": x.title, "url": x.url})
+                    news9.append({**base_row, "기사 점수": round(getattr(x, acol), 4), "기사 제목": "(제목 없음)" if pd.isna(x.title) or str(x.title).strip() in ("", "nan", "None") else x.title, "url": x.url})
     pd.DataFrame(rows9).to_csv(OUT / "7_outliers_direction.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(news9).to_csv(OUT / "7_outliers_news.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(buy9).to_csv(OUT / "7_outliers_buy.csv", index=False, encoding="utf-8-sig")

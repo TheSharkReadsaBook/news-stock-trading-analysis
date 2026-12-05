@@ -248,6 +248,15 @@ def main():
     for c in ("title", "title_gdelt"):                     # &hellip; &middot; 같은 HTML 코드를 글자로 (… ·)
         if c in news.columns:
             news[c] = news[c].fillna("").astype(str).map(html.unescape)
+    # 기사 페이지에서 제목을 못 읽은 기사는 GDELT 제목으로, 둘 다 없으면 "(제목 없음)" (빈 제목이 나중에 "nan"으로 보이는 것 방지)
+    blank = news["title"].str.strip().isin(["", "nan", "None"])
+    gd = news["title_gdelt"].str.strip() if "title_gdelt" in news.columns else pd.Series("", index=news.index)
+    gd_ok = blank & ~gd.isin(["", "nan", "None"])
+    news.loc[gd_ok, "title"] = gd[gd_ok]
+    news.loc[blank & ~gd_ok, "title"] = "(제목 없음)"
+    if blank.any():
+        print(f"  제목이 빈 기사 {int(blank.sum()):,}건: GDELT 제목으로 채움 {int(gd_ok.sum()):,}건, "
+              f"'(제목 없음)' {int((blank & ~gd_ok).sum()):,}건")
     y = pd.read_csv(TRADING)
     print(f"기사 {len(news):,}건, 투자자별 거래실적 {len(y):,}행")
 
