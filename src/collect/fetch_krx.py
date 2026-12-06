@@ -29,9 +29,7 @@ import pandas as pd
 
 TICKERS = {"삼성전자": "005930", "SK하이닉스": "000660"}
 KINDS = {"매수": "매수", "매도": "매도", "순매수": None}      # pykrx on= 값 (None = 기본 = 순매수)
-import sys as _sys
-from pathlib import Path as _Path
-_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import RAW
 SLEEP = 1.0                                                   # KRX 사이트 부담 줄이기
 

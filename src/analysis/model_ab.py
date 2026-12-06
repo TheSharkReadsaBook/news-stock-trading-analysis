@@ -29,6 +29,7 @@ model_ab.py
 
 import sys
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -44,11 +45,8 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
-import sys as _sys
-from pathlib import Path as _Path
-_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import PROC, RES
-OUT = RES
 TRAIN_SHARE = 0.7      # 학습 자료 70% / 평가 자료 30%
 CV = 5                 # 5-겹 교차검증
 SEED = 42
@@ -125,7 +123,7 @@ def main():
         best = ", ".join(f"{k.split('__')[-1]}={v}" for k, v in gs.best_params_.items())
         tune_rows.append({"모형": name, "고른 초매개변수": best, "교차검증 정확도": gs.best_score_})
         print(f"  {name:<8} {best:<45} 교차검증 정확도 {gs.best_score_:.3f}")
-    pd.DataFrame(tune_rows).to_csv(OUT / "model_tuning.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame(tune_rows).to_csv(RES / "model_tuning.csv", index=False, encoding="utf-8-sig")
 
     # 5) 최종 평가: 평가 자료로 1회 (임계값 0.5)
     rows = []
@@ -148,8 +146,8 @@ def main():
         print(f"  {r.모형:<14} 실제 순매도일 {r.TN:>10} {r.FP:>13}")
         print(f"  {'':<14} 실제 순매수일 {r.FN:>10} {r.TP:>13}")
 
-    perf.to_csv(OUT / "model_compare.csv", index=False, encoding="utf-8-sig")
-    print(f"\n저장: {OUT / 'model_compare.csv'}, {OUT / 'model_tuning.csv'}")
+    perf.to_csv(RES / "model_compare.csv", index=False, encoding="utf-8-sig")
+    print(f"\n저장: {RES / 'model_compare.csv'}, {RES / 'model_tuning.csv'}")
 
 
 if __name__ == "__main__":

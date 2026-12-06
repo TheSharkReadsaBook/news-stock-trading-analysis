@@ -310,9 +310,8 @@ save(fig, "6_buy_vs_sell.png")
 # ---------------------------------------------------------------- 7) 감성 이상값: 아래쪽 / 위쪽 + 그날 뉴스 + 그날 개인 매매
 # 기준은 0-4 와 같은 IQR. 장 전 변수 = 그날 장 전 기사, 장중 변수 = 그날 장중 기사 (점수에 실제로 쓴 기사 used=1)
 # 뜻: 금융 감성 아래쪽 = 유난히 나쁜 보도, 위쪽 = 유난히 좋은 보도 / 긍정·부정감정 아래쪽 = 그 감정 표현이 거의 없는 날, 위쪽 = 몰린 날
-VARS9 = {"pre_fb_net": ("pre", "art_fb", "나쁜", "좋은"), "pre_kote_긍정감정": ("pre", "art_pos", "나쁜", "좋은"),
-         "pre_kote_부정감정": ("pre", "art_neg", "좋은", "나쁜"), "intra_fb_net": ("intra", "art_fb", "나쁜", "좋은"),
-         "intra_kote_긍정감정": ("intra", "art_pos", "나쁜", "좋은"), "intra_kote_부정감정": ("intra", "art_neg", "좋은", "나쁜")}
+VARS9 = {"pre_fb_net": ("pre", "art_fb"), "pre_kote_긍정감정": ("pre", "art_pos"), "pre_kote_부정감정": ("pre", "art_neg"),
+         "intra_fb_net": ("intra", "art_fb"), "intra_kote_긍정감정": ("intra", "art_pos"), "intra_kote_부정감정": ("intra", "art_neg")}
 SHOW = 3                                              # 콘솔에 방향별로 보여 줄 날 수 (csv 에는 전부)
 scf = CRAWL / "news_scores.csv"
 if asg is not None and scf.exists():
@@ -325,7 +324,7 @@ if asg is not None and scf.exists():
     base = df["buy"].mean()
     rows9, news9, buy9 = [], [], []
     print("\n[감성 이상값: 아래쪽 / 위쪽 + 그날 뉴스 + 그날 개인]  아래쪽 = Q1 - 1.5×IQR 미만, 위쪽 = Q3 + 1.5×IQR 초과")
-    for c, (win, acol, _, _) in VARS9.items():
+    for c, (win, acol) in VARS9.items():
         if c not in df.columns:
             continue
         name = lab(c)

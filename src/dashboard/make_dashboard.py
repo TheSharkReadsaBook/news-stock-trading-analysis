@@ -24,23 +24,18 @@ data/processed, results 폴더의 분석 결과로 웹 대시보드(HTML 파일 
 
 실행
   python src/dashboard/make_dashboard.py            -> results/dashboard.html  (더블클릭으로 열기)
-  python src/dashboard/make_dashboard.py --watch    -> 5분마다 다시 만듦 (수집 중에 켜두기). 브라우저도 5분마다 새로고침
 """
 
 import json
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
-import sys as _sys
-from pathlib import Path as _Path
-_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import CRAWL, PROC, RES
 HTML = RES / "dashboard.html"
-WATCH_SEC = 300
 
 
 def read(name, **kw):
@@ -53,7 +48,6 @@ def build():
     if panel is None:
         sys.exit("data/processed/panel.csv 가 없습니다. 먼저 python src/features/build_panel.py")
     panel = panel.sort_values(["company", "trade_date"])
-    kote_cols = [c for c in panel.columns if c.startswith("pre_kote_")]
 
     SV = [c for c in ["pre_fb_net", "pre_kote_긍정감정", "pre_kote_부정감정",
                       "intra_fb_net", "intra_kote_긍정감정", "intra_kote_부정감정"] if c in panel.columns]
@@ -72,15 +66,6 @@ def build():
                   "min": round(float(v.min()), 4), "max": round(float(v.max()), 4)}
     daily = panel[["company", "trade_date", "buy", "net_ratio", "ma20_net_ratio"] + SV + ["ma_" + c for c in SV]].copy()
     daily = daily.rename(columns={"trade_date": "date"})
-
-    # 순매수일 vs 순매도일 감정 평균 (뉴스 있는 날만)
-    emo = []
-    has = panel[panel["pre_has_news"] == 1] if "pre_has_news" in panel else panel
-    for comp, g in list(has.groupby("company")) + [("전체", has)]:
-        for c in kote_cols:
-            emo.append({"company": comp, "var": "장 전 " + c.replace("pre_kote_", ""),
-                        "buy": g.loc[g["buy"] == 1, c].mean(), "sell": g.loc[g["buy"] == 0, c].mean(),
-                        "n_buy": int((g["buy"] == 1).sum()), "n_sell": int((g["buy"] == 0).sum())})
 
     # 기사 목록
     articles = []
@@ -126,23 +111,17 @@ def build():
 
     meta = {
         "built": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        "start": str(daily["date"].min()), "end": str(daily["date"].max()),
         "n_days": int(daily["date"].nunique()), "n_articles": len({x["url"] for x in articles}),
-        "watch": "--watch" in sys.argv,
     }
     data = {"meta": meta, "daily": daily.round(4).astype(object).where(daily.notna(), None).to_dict("records"),
-            "emo": [{k: (None if isinstance(v, float) and pd.isna(v) else v) for k, v in e.items()} for e in emo],
             "articles": articles, "model": model, "iqr": iqr}
     html = TEMPLATE.replace("/*DATA*/null", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))
-    if meta["watch"]:
-        html = html.replace("<!--REFRESH-->", f'<meta http-equiv="refresh" content="{WATCH_SEC}">')
     HTML.write_text(html, encoding="utf-8")
     print(f"{meta['built']} 저장: {HTML}  (거래일 {meta['n_days']}, 기사 {meta['n_articles']})")
 
 
 TEMPLATE = r"""<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<!--REFRESH-->
 <title>뉴스 심리와 개인 매매</title>
 <style>
 :root{color-scheme:light;--bg:#f6f5f2;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--line:#e4e2dc;--axis:#c3c2b7;
@@ -464,20 +443,11 @@ for(const b of document.querySelectorAll('#tabs button'))b.addEventListener('cli
 if(location.hash==='#model')showPage('model');
 const closeArt=()=>{S.sel=null;S.day=null;render()};$('#artClose').onclick=closeArt;
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.sel)closeArt()});
-$('#built').textContent=`업데이트 ${D.meta.built}${D.meta.watch?' · 5분마다 자동 새로고침':''}`;
+$('#built').textContent=`업데이트 ${D.meta.built}`;
 $('#theme').onclick=()=>{const r=document.documentElement,cur=r.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');r.dataset.theme=cur==='dark'?'light':'dark';render()};
 render();
 </script></body></html>"""
 
 
 if __name__ == "__main__":
-    if "--watch" in sys.argv:
-        print(f"{WATCH_SEC // 60}분마다 대시보드를 다시 만듭니다. 끄려면 Ctrl+C")
-        while True:
-            try:
-                build()
-            except SystemExit as e:
-                print(e)
-            time.sleep(WATCH_SEC)
-    else:
-        build()
+    build()

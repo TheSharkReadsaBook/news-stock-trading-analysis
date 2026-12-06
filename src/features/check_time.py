@@ -1,10 +1,9 @@
 """
 check_time.py
-발행 시각(pubts)이 한국 시간인지 세계 표준시(UTC)인지 다시 확인하고, KOTE 감정 4개의 상관을 계산한다. (확인용, 결과 파일 없음)
+발행 시각(pubts)이 한국 시간인지 세계 표준시(UTC)인지 확인하고, KOTE 감정 4개의 상관을 계산한다. (확인용, 결과 파일 없음)
 
 왜
-  예전 build_panel.py 의 시간대 점검은 발행 시각이 00:00:00 인 값(날짜만 있는 값)까지 섞어서 비교했다 (지금은 수정됨).
-  날짜만 있는 값은 어느 시간대로 읽어도 시각이 맞지 않으므로, 이 값을 빼고 '시각이 실제로 적힌 기사'만으로 다시 본다.
+  발행 시각이 00:00:00 인 값(날짜만 있는 값)은 어느 시간대로 읽어도 시각이 맞지 않으므로, 이 값을 빼고 '시각이 실제로 적힌 기사'만으로 본다.
 
 보는 것
   1) 발행 시각을 한국 시간 / UTC 로 읽었을 때
@@ -26,12 +25,11 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from paths import CRAWL
-from build_panel import parse_ts, repair_csv
+from build_panel import parse_ts
 
 f = CRAWL / "news_scores.csv"
 if not f.exists():
     sys.exit("data/crawl/news_scores.csv 가 없습니다.")
-repair_csv(f)
 news = pd.read_csv(f, dtype={"date_raw": str, "pub_time": str}, on_bad_lines="skip")
 if "pub_time" not in news.columns:
     sys.exit("news_scores.csv 에 pub_time 칸이 없습니다.")

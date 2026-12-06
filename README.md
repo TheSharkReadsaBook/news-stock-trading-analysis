@@ -96,7 +96,6 @@ capstone/
 | 파일 | 위치 | 만드는 코드 | 내용 |
 |---|---|---|---|
 | `news_scores.csv` | data/crawl | embed_news | ★ 기사별 심리 점수 (FinBert 긍정/중립/부정, KOTE 감정 43개+없음). 7,694건 |
-| `news_kfdeberta.csv` | data/crawl | embed_news | 기사별 KF-DeBERTa 임베딩 768차원 (비교용, 현재 미사용) |
 | `news_log.csv` | data/crawl | embed_news | 기사마다 성공 / 건너뜀과 이유 |
 | `terms_decisions.csv` | data/crawl | embed_news | 언론사별 약관 판정 (허용 / 금지 / 확인불가) |
 | `krx_investor_trading.csv` | data/raw | fetch_krx | ★ 투자자별 매수·매도·순매수 금액 (KRX 원값 그대로) |
@@ -107,7 +106,6 @@ capstone/
 | `model_tuning.csv` | results | model_ab | 모형별 고른 초매개변수, 교차검증 정확도 |
 | `eda/` | results | eda | 탐색적 데이터 분석 표·그림 |
 | `dashboard.html` | results | make_dashboard | 브라우저로 여는 대시보드 |
-| `*.bak` | data/crawl | embed_news, build_panel | CSV 자동 수정 전 백업. 문제 없으면 삭제 가능 |
 
 ---
 
@@ -148,20 +146,17 @@ python src/dashboard/make_dashboard.py
 
 - `embed_news.py` 옵션
   - `--cap 10`: 회사·날·시간대(장 전 / 장중)마다 최대 10건
-  - `--days N`: 최근 N일만
   - `--n`: 최대 기사 수
   - `--input 파일이름`: 특정 기사 목록 지정 (data/raw 에 있으면 이름만 써도 됨)
 - 1년 치 `--cap 10` 기준 약 1만 건, 시간당 약 450건
 - 중간에 멈춰도 다시 실행하면 이미 받은 기사는 건너뛰고 이어서 진행
 
-### 분석 설정 (`src/features/build_panel.py` 윗부분)
+### 분석 설정 (`src/features/build_panel.py`)
 
-| 설정 | 값 | 뜻 |
-|---|---|---|
-| `KOTE_MODE` | `"group"` (기본) | 긍정감정 = (기대감 + 안심/신뢰) ÷ 2, 부정감정 = (불안/걱정 + 공포/무서움) ÷ 2. 기사 단위 상관이 높아(기대감–안심/신뢰 0.84, 불안/걱정–공포/무서움 0.80, check_time.py) 묶어 씀 |
-| | `"each"` | 감정 4개를 따로 씀 |
-| `NO_NEWS` | `"drop"` (기본) | 장 전 기사가 없는 날 제외 |
-| | `"zero"` | 기사 없는 날 심리 점수를 0으로 채우고 has_news=0 표시 |
+| 설정 | 뜻 |
+|---|---|
+| 감정 묶음 (`KOTE_GROUPS`) | 긍정감정 = (기대감 + 안심/신뢰) ÷ 2, 부정감정 = (불안/걱정 + 공포/무서움) ÷ 2. 기사 단위 상관이 높아(기대감–안심/신뢰 0.84, 불안/걱정–공포/무서움 0.80, check_time.py) 묶어 씀 |
+| 장 전 기사가 없는 날 | 분석에서 제외 |
 
 ### 분류 모형 절차 (`src/analysis/model_ab.py`)
 

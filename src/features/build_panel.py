@@ -18,7 +18,6 @@ build_panel.py
 
 실행
   python src/features/build_panel.py
-  python src/features/build_panel.py --snapshot     <- 기사 수집이 아직 돌고 있을 때 (원본을 건드리지 않고 복사본으로 분석)
 
 결과
   data/processed/panel.csv          : 분석용 표 (회사 x 거래일)
@@ -34,62 +33,19 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-import sys as _sys
-from pathlib import Path as _Path
-_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # src 폴더(paths.py)를 찾을 수 있게
 from paths import CRAWL, PROC, RAW
 OUT = PROC
 OPEN, CLOSE = "09:00", "15:30"
 
-# 사용할 KOTE 감정 (미정 -> 일단 투자 심리와 가까운 4개. 바꾸려면 여기만 수정)
-KOTE_USE = ["불안/걱정", "공포/무서움", "기대감", "안심/신뢰"]
-# 감정 변수 쓰는 방식
-#   "group": 서로 많이 겹치는 감정을 묶어 2개로 (기사 단위 상관 기대감-안심 0.84, 불안-공포 0.80 (check_time.py) 이라 따로 넣으면 계수가 불안정)
-#   "each" : KOTE_USE 4개를 따로
-KOTE_MODE = "group"
+# 감정 변수: 투자 심리와 가까운 KOTE 감정 4개를 2개로 묶음
+#   서로 많이 겹치는 감정이라 (기사 단위 상관 기대감-안심 0.84, 불안-공포 0.80, check_time.py) 따로 넣으면 계수가 불안정
 KOTE_GROUPS = {"긍정감정": ["기대감", "안심/신뢰"],
                "부정감정": ["불안/걱정", "공포/무서움"]}
-
-
-# 뉴스 없는 날 처리: "zero" = 감성 0 + has_news 표시 / "drop" = 그날 제외 (미정)
-NO_NEWS = "drop"
 
 # 회사 x 거래일 x 시간대마다 쓰는 최대 기사 수 (embed_news.py --cap 과 같은 값, 같은 md5(url) 순서)
 # 두 회사를 같이 언급한 기사, 예전 실행분 때문에 어떤 날은 10건을 넘게 모여 있어서 모든 날을 같은 기준으로 맞춘다
 MAX_PER_WINDOW = 10
-
-
-# ---------------------------------------------------------------- CSV 칸 맞추기 (embed_news.py 와 같은 함수)
-def repair_csv(path):
-    """중간에 칸(title_gdelt)이 새로 생겨 줄마다 칸 수가 달라진 CSV를 고친다. 원본은 .bak 으로 남김."""
-    import csv
-    if not path.exists():
-        return
-    with open(path, encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.reader(f))
-    if not rows:
-        return
-    head = rows[0]
-    if all(len(r) == len(head) for r in rows[1:]):
-        return
-    new_head = head
-    if "title_gdelt" not in head and any(len(r) == len(head) + 1 for r in rows[1:]):
-        new_head = head[:6] + ["title_gdelt"] + head[6:]       # 새 줄들은 6번째(상태) 다음에 title_gdelt 가 있음
-    fixed, bad = [new_head], 0
-    for r in rows[1:]:
-        if len(r) == len(new_head):
-            fixed.append(r)
-        elif new_head is not head and len(r) == len(head):
-            fixed.append(r[:6] + [""] + r[6:])
-        elif len(r) < len(new_head):
-            fixed.append(r + [""] * (len(new_head) - len(r)))
-        else:
-            bad += 1
-    path.replace(path.with_suffix(path.suffix + ".bak"))
-    with open(path, "w", encoding="utf-8-sig", newline="") as f:
-        csv.writer(f).writerows(fixed)
-    print(f"[고침] {path.name}: 칸 수가 다른 줄을 맞췄습니다 (원본: {path.name}.bak){f', 못 고친 줄 {bad}개 제외' if bad else ''}")
-
 
 
 # ---------------------------------------------------------------- 시각 정리
@@ -221,29 +177,12 @@ def describe_columns(cols):
 
 
 def main():
-    # KRX 원자료는 data/raw. 예전 위치·이름(data/processed/y_individual.csv)도 읽음
-    def find(new, old):
-        for p in (RAW / new, OUT / new, OUT / old):
-            if p.exists():
-                if p.name == old or p.parent != RAW:
-                    print(f"  [알림] {p} 를 읽습니다. python src/collect/fetch_krx.py 를 다시 돌리면 data/raw/{new} 로 저장됩니다.")
-                return p
-        sys.exit(f"[오류] data/raw/{new} 가 없습니다. 먼저 python src/collect/fetch_krx.py")
+    TRADING = RAW / "krx_investor_trading.csv"
+    if not TRADING.exists():
+        sys.exit("[오류] data/raw/krx_investor_trading.csv 가 없습니다. 먼저 python src/collect/fetch_krx.py")
     if not (CRAWL / "news_scores.csv").exists():
         sys.exit("[오류] data/crawl/news_scores.csv 가 없습니다. 먼저 python src/collect/embed_news.py")
-    TRADING = find("krx_investor_trading.csv", "y_individual.csv")
     scores = CRAWL / "news_scores.csv"
-    if "--snapshot" in sys.argv:
-        # 수집이 돌고 있는 중에 분석할 때: 원본은 건드리지 않고 복사본을 읽는다
-        import shutil
-        snap = OUT / "news_scores_snapshot.csv"
-        shutil.copyfile(scores, snap)
-        lines = snap.read_bytes().split(b"\n")
-        if lines and lines[-1].strip():                      # 쓰는 도중 잘린 마지막 줄은 버림
-            snap.write_bytes(b"\n".join(lines[:-1]) + b"\n")
-        print(f"  [스냅샷] 수집 중인 news_scores.csv 를 복사해서 읽습니다 -> {snap.name}")
-        scores = snap
-    repair_csv(scores)
     news = pd.read_csv(scores, dtype={"date_raw": str, "pub_time": str}, on_bad_lines="skip")
     for c in ("title", "title_gdelt"):                     # &hellip; &middot; 같은 HTML 코드를 글자로 (… ·)
         if c in news.columns:
@@ -301,21 +240,14 @@ def main():
     news["fb_net"] = news["fb_body_positive"] - news["fb_body_negative"]
     # FinBert는 긍정+중립+부정=1 이라 셋을 다 넣으면 겹친다 -> 순감성(긍정−부정) 하나만
     feat_cols = {"fb_net": "fb_net"}
-    if KOTE_MODE == "group":
-        for gname, members in KOTE_GROUPS.items():
-            cols = [f"kote_{k}" for k in members if f"kote_{k}" in news.columns]
-            if len(cols) < len(members):
-                print(f"  [주의] {gname}: news_scores.csv 에 없는 감정이 있습니다 -> {set(f'kote_{k}' for k in members) - set(cols)}")
-            if cols:
-                news[f"kote_{gname}"] = news[cols].mean(axis=1)     # 기사별로 두 감정 점수의 평균
-                feat_cols[f"kote_{gname}"] = f"kote_{gname}"
-        print(f"  감정 변수: 묶음 방식 {KOTE_GROUPS}")
-    else:
-        for k in KOTE_USE:
-            if f"kote_{k}" in news.columns:
-                feat_cols[f"kote_{k}"] = "kote_" + re.sub(r"\W", "", k)
-            else:
-                print(f"  [주의] news_scores.csv 에 kote_{k} 가 없습니다.")
+    for gname, members in KOTE_GROUPS.items():
+        cols = [f"kote_{k}" for k in members if f"kote_{k}" in news.columns]
+        if len(cols) < len(members):
+            print(f"  [주의] {gname}: news_scores.csv 에 없는 감정이 있습니다 -> {set(f'kote_{k}' for k in members) - set(cols)}")
+        if cols:
+            news[f"kote_{gname}"] = news[cols].mean(axis=1)     # 기사별로 두 감정 점수의 평균
+            feat_cols[f"kote_{gname}"] = f"kote_{gname}"
+    print(f"  감정 변수: 묶음 방식 {KOTE_GROUPS}")
     agg = {}
     for win, tag in [("pre", "pre"), ("intra", "intra")]:
         g = news[news["window"] == win].groupby(["company", "trade_date"])
@@ -349,24 +281,15 @@ def main():
     before = len(panel)
     panel = panel.dropna(subset=["buy_lag1", "net_ratio_lag1"])
     n_lag = before - len(panel)
-    n_nonews = 0
-    if NO_NEWS == "drop":
-        n_nonews = int((panel["pre_has_news"] == 0).sum())
-        panel = panel[panel["pre_has_news"] == 1]
-    print(f"\n분석용 행: {len(panel):,} (전일값 없는 첫날 등 {n_lag}행"
-          + (f", 장 전 기사 없는 날 {n_nonews}행" if NO_NEWS == "drop" else "") + " 제외)")
+    n_nonews = int((panel["pre_has_news"] == 0).sum())
+    panel = panel[panel["pre_has_news"] == 1]                  # 장 전 기사가 없는 날 제외
+    print(f"\n분석용 행: {len(panel):,} (전일값 없는 첫날 등 {n_lag}행, 장 전 기사 없는 날 {n_nonews}행 제외)")
 
     # 기사가 실제로 있는 기간
     nd = panel.loc[panel["pre_has_news"] == 1, "trade_date"]
     if len(nd):
         print(f"  장 전 기사가 있는 날짜 범위: {nd.min()} ~ {nd.max()}  (회사x날짜 {len(nd)}개)")
-    if "--news-period" in sys.argv and len(nd):
-        panel = panel[(panel["trade_date"] >= nd.min()) & (panel["trade_date"] <= nd.max())]
-        print(f"  --news-period: 기사가 있는 기간으로 줄임 -> {len(panel)}행")
     print(f"  순매수일 비율: {panel['buy'].mean():.1%}   장 전 뉴스 있는 날: {panel['pre_has_news'].mean():.1%}")
-    if panel["pre_has_news"].mean() < 0.3:
-        print("  [주의] 장 전 뉴스가 있는 날이 30% 미만입니다. 대부분의 날이 '뉴스 없음'이라 모델 결과에 의미가 약합니다.\n"
-              "         기사를 더 수집하거나, 'python src/features/build_panel.py --news-period' 로 기사가 있는 기간만 분석하세요.")
     # 컬럼 순서: 식별 -> 종속변수 -> 장 전 뉴스 -> 장중 뉴스 -> 모형 미사용 열
     pre_c = [c for c in panel.columns if c.startswith("pre_")]
     intra_c = [c for c in panel.columns if c.startswith("intra_")]

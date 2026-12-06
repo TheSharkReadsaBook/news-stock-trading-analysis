@@ -1,8 +1,8 @@
 requests
 pandas
 numpy
-scipy
 scikit-learn
+matplotlib
 beautifulsoup4
 torch
 transformers
